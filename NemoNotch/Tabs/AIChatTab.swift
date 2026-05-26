@@ -18,6 +18,7 @@ struct AIChatTab: View {
             switch session.source {
             case .claude: return appSettings.claudeEnabled
             case .gemini: return appSettings.geminiEnabled
+            case .codex: return appSettings.codexEnabled
             }
         }
     }
@@ -36,12 +37,19 @@ struct AIChatTab: View {
         )
     }
 
+    private var codexKind: ProviderCardKind {
+        Self.kind(
+            enabled: appSettings.codexEnabled,
+            installed: aiService.codexProvider.isHookInstalled
+        )
+    }
+
     private var hasAnyReadyProvider: Bool {
-        claudeKind == .ready || geminiKind == .ready
+        claudeKind == .ready || geminiKind == .ready || codexKind == .ready
     }
 
     private var hasRecoveryCards: Bool {
-        claudeKind != .ready || geminiKind != .ready
+        claudeKind != .ready || geminiKind != .ready || codexKind != .ready
     }
 
     private static func kind(enabled: Bool, installed: Bool) -> ProviderCardKind {
@@ -72,8 +80,12 @@ struct AIChatTab: View {
         allSessions.count(where: { $0.source == .gemini })
     }
 
+    private var codexCount: Int {
+        allSessions.count(where: { $0.source == .codex })
+    }
+
     private var hasMixedSources: Bool {
-        claudeCount > 0 && geminiCount > 0
+        [claudeCount, geminiCount, codexCount].count(where: { $0 > 0 }) > 1
     }
 
     private var dominantSource: AISource? {
@@ -88,6 +100,7 @@ struct AIChatTab: View {
         switch dominantSource {
         case .claude: "Claude Code"
         case .gemini: "Gemini CLI"
+        case .codex: "Codex"
         case .none: "AI Sessions"
         }
     }
@@ -96,6 +109,7 @@ struct AIChatTab: View {
         let sourceParts = hasMixedSources ? [
             claudeCount > 0 ? "Claude \(claudeCount)" : nil,
             geminiCount > 0 ? "Gemini \(geminiCount)" : nil,
+            codexCount > 0 ? "Codex \(codexCount)" : nil,
         ].compactMap(\.self) : []
 
         let activeParts = [
@@ -157,6 +171,23 @@ struct AIChatTab: View {
                     }
                 }
             }
+            if codexKind != .ready {
+                providerCard(
+                    source: .codex,
+                    name: "Codex",
+                    kind: codexKind
+                ) {
+                    appSettings.codexEnabled = true
+                    if !aiService.codexProvider.isHookInstalled {
+                        aiService.codexProvider.installHooks()
+                    }
+                }
+            }
+            if aiService.codexProvider.isHookInstalled,
+               aiService.store.sessions(for: .codex).isEmpty,
+               appSettings.codexEnabled {
+                pendingTrustCard
+            }
         }
         .padding(.horizontal, 12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -200,6 +231,30 @@ struct AIChatTab: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 12)
+        .notchCard(radius: 10, fill: NotchTheme.surface)
+    }
+
+    private var pendingTrustCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+                Text("ai.codex.pending_trust")
+                    .font(.system(size: 12, weight: .medium))
+            }
+            Text("ai.codex.trust_instruction")
+                .font(.system(size: 11))
+                .foregroundStyle(NotchTheme.textSecondary)
+            Button {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString("/hooks", forType: .string)
+            } label: {
+                Text("ai.codex.copy_trust_cmd")
+                    .font(.system(size: 11, weight: .semibold))
+            }
+            .buttonStyle(.bordered)
+        }
+        .padding(10)
         .notchCard(radius: 10, fill: NotchTheme.surface)
     }
 
@@ -296,6 +351,11 @@ struct AIChatTab: View {
                         Image(systemName: "sparkles")
                             .font(.system(size: 19, weight: .bold, design: .rounded))
                             .foregroundStyle(.white)
+                    case .codex:
+                        Image("CodexIcon")
+                            .resizable()
+                            .aspectRatio(contentMode: .fit)
+                            .frame(width: 22, height: 22)
                     }
                 } else {
                     HStack(spacing: 0) {
@@ -579,6 +639,11 @@ struct AIChatTab: View {
             Image(systemName: "sparkles")
                 .font(.system(size: size * 0.85, weight: .semibold))
                 .foregroundStyle(sourceTint(source))
+        case .codex:
+            Image("CodexIcon")
+                .resizable()
+                .aspectRatio(contentMode: .fit)
+                .frame(width: size, height: size)
         }
     }
 
@@ -636,6 +701,7 @@ struct AIChatTab: View {
         switch source {
         case .claude: "Claude"
         case .gemini: "Gemini"
+        case .codex: "Codex"
         }
     }
 
@@ -643,6 +709,7 @@ struct AIChatTab: View {
         switch source {
         case .claude: "C"
         case .gemini: "G"
+        case .codex: "X"
         }
     }
 
@@ -650,6 +717,7 @@ struct AIChatTab: View {
         switch source {
         case .claude: NotchTheme.accentText
         case .gemini: Color(red: 0.42, green: 0.68, blue: 1.0)
+        case .codex: Color(red: 0.55, green: 0.45, blue: 1.0)
         }
     }
 
