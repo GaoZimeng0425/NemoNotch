@@ -130,6 +130,11 @@ struct BadgeIconView: View {
             Image(systemName: "sparkle")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(.blue)
+        case .codex:
+            Image("CodexIcon")
+                .resizable()
+                .aspectRatio(contentMode: .fit)
+                .frame(width: 14, height: 14)
         }
     }
 
