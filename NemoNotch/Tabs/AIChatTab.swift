@@ -183,11 +183,6 @@ struct AIChatTab: View {
                     }
                 }
             }
-            if aiService.codexProvider.isHookInstalled,
-               aiService.store.sessions(for: .codex).isEmpty,
-               appSettings.codexEnabled {
-                pendingTrustCard
-            }
         }
         .padding(.horizontal, 12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -267,6 +262,11 @@ struct AIChatTab: View {
                 .font(.system(size: 11))
                 .foregroundStyle(NotchTheme.textSecondary)
             serverStatus
+            if aiService.codexProvider.isHookInstalled,
+               aiService.store.sessions(for: .codex).isEmpty,
+               appSettings.codexEnabled {
+                pendingTrustCard
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
