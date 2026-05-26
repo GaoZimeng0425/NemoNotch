@@ -11,6 +11,7 @@ struct NemoNotchApp: App {
             MenuContent(appSettings: appDelegate.appSettings)
                 .environment(appDelegate.mediaService ?? MediaService())
                 .environment(appDelegate.aiMonitorService ?? AICLIMonitorService())
+                .environment(appDelegate.appSettings ?? AppSettings())
         } label: {
             MenuBarLabel()
         }
