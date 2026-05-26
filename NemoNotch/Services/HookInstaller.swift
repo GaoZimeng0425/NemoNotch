@@ -3,11 +3,13 @@ import Foundation
 enum HookTarget {
     case claude
     case gemini
+    case codex
 
     var settingsPath: String {
         switch self {
         case .claude: return NSHomeDirectory() + "/.claude/settings.json"
         case .gemini: return NSHomeDirectory() + "/.gemini/settings.json"
+        case .codex: return NSHomeDirectory() + "/.codex/hooks.json"
         }
     }
 
@@ -21,6 +23,9 @@ enum HookTarget {
                 "SessionStart", "SessionEnd", "Notification",
                 "BeforeAgent", "AfterAgent", "BeforeTool", "AfterTool",
             ]
+        case .codex: return [
+                "SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop",
+            ]
         }
     }
 }
@@ -32,7 +37,7 @@ enum HookInstaller {
         "~/.NemoNotch/hooks/hook-sender.sh"
     }
 
-    private static let scriptVersion = "# version: 13"
+    private static let scriptVersion = "# version: 14"
 
     /// Case-insensitive suffix match so we recognize both the older
     /// "~/.nemonotch/hooks/hook-sender.sh" and the current
@@ -154,7 +159,7 @@ enum HookInstaller {
         #!/bin/bash
         \(scriptVersion)
         \(portMarker)
-        # hook-sender.sh — forwards Claude Code / Gemini CLI hook events to NemoNotch over TCP loopback.
+        # hook-sender.sh — forwards Claude Code / Gemini CLI / Codex CLI hook events to NemoNotch over TCP loopback.
         # Bails instantly when the desktop server isn't running, so the CLI never blocks waiting for nc.
         URL_BASE="http://127.0.0.1:\(port)"
         curl -s --connect-timeout 0.3 "$URL_BASE/health" >/dev/null 2>&1 || exit 0
@@ -164,6 +169,8 @@ enum HookInstaller {
             CLI_SOURCE="gemini"
         elif [ -n "$CLAUDE_SESSION_ID" ]; then
             CLI_SOURCE="claude"
+        elif [ -n "$CODEX_SESSION_ID" ]; then
+            CLI_SOURCE="codex"
         else
             PARENT_PID=$PPID
             COMMAND_LINE=$(ps -o args= -p "$PARENT_PID" 2>/dev/null || echo "")
@@ -171,11 +178,14 @@ enum HookInstaller {
                 CLI_SOURCE="gemini"
             elif echo "$COMMAND_LINE" | grep -q "claude"; then
                 CLI_SOURCE="claude"
+            elif echo "$COMMAND_LINE" | grep -q "codex"; then
+                CLI_SOURCE="codex"
             else
                 PARENT=$(ps -o comm= -p "$PARENT_PID" 2>/dev/null || echo "")
                 case "$PARENT" in
                     *gemini*)  CLI_SOURCE="gemini" ;;
                     *claude*)  CLI_SOURCE="claude" ;;
+                    *codex*)   CLI_SOURCE="codex" ;;
                     *)         CLI_SOURCE="unknown" ;;
                 esac
             fi
