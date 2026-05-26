@@ -171,7 +171,7 @@ final class CodexProvider: AIProvider {
 | UserPromptSubmit | `.processing` | `lastUserMessage` 截前 80 字 |
 | PreToolUse | `.processing` | `currentTool = toolName`, `isPreToolUse = true` |
 | PostToolUse | `.processing` | `isPreToolUse = false` |
-| Stop | `.idle` | 清空 `currentTool` |
+| Stop | `.waitingForInput` | 清空 `currentTool` —— 与 ClaudeProvider 一致(Stop 语义是"agent 暂停,等待下一条用户输入") |
 
 ### 3.4 路由层 (`Services/AICLIMonitorService.swift`)
 
