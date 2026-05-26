@@ -87,7 +87,7 @@ final class CodexProvider: AIProvider {
         case "Stop":
             guard store.contains(sessionId) else { return }
             store.mutate(sessionId) { session in
-                session.phase = session.phase.transition(to: .idle)
+                session.phase = session.phase.transition(to: .waitingForInput)
                 session.currentTool = nil
                 session.isPreToolUse = false
                 self.applyContext(to: &session, event: event)

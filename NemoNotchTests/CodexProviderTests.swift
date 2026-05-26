@@ -81,7 +81,7 @@ struct CodexProviderTests {
     }
 
     @Test
-    func stopReturnsToIdle() throws {
+    func stopMovesToWaitingForInput() throws {
         let store = AISessionStore()
         let provider = CodexProvider(store: store)
 
@@ -90,7 +90,7 @@ struct CodexProviderTests {
         try provider.handleEvent(makeEvent("Stop"))
 
         let session = try #require(store.get("test-session"))
-        #expect(session.phase == .idle)
+        #expect(session.phase == .waitingForInput)
         #expect(session.currentTool == nil)
     }
 
