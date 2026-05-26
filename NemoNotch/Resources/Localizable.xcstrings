@@ -563,7 +563,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Hook 已安装,等待信任"
+            "value" : "Hook 已安装，等待信任"
           }
         }
       }
