@@ -22,7 +22,7 @@ An interactive floating panel for the MacBook notch area, turning the notch into
 |-----|-------------|
 | **Media** | Real-time playback controls (play/pause/next/previous), album artwork, progress bar. Supports Spotify & Apple Music |
 | **Calendar** | 15-day date picker, daily event list, color-coded calendars, clickable meeting URLs, permission guidance |
-| **AI Chat** | Unified Claude Code & Gemini CLI monitoring — session list, conversation details, permission approval, context usage bar, subagent tracking, model display |
+| **AI Chat** | Unified Claude Code, Gemini CLI & Codex monitoring — session list, conversation details, permission approval, context usage bar, subagent tracking, model display |
 | **Agents** | Multi-agent status monitoring for OpenClaw (WebSocket) and Hermes-agent (HTTP API), real-time agent state tracking |
 | **Launcher** | App icon grid, search filter, quick-launch custom app list |
 | **Pomodoro** | Classic 25/5/15 cycle with persistent TODO list, per-task completed-pomodoro counts, hotkey-summoned centered QuickStart panel, end-of-phase sound + system notification, collapsed-notch 🍅 + remaining-time pie |
@@ -32,7 +32,7 @@ An interactive floating panel for the MacBook notch area, turning the notch into
 ### Highlights
 
 - **Notch Floating Panel** — Hovers over the notch area, auto-detects notch size
-- **Multi-AI Provider** — Unified interface for Claude Code and Gemini CLI with hook event listening, session tracking, and permission interception
+- **Multi-AI Provider** — Unified interface for Claude Code, Gemini CLI, and Codex with hook event listening, session tracking, and permission interception
 - **Global Shortcuts** — Toggle panel: configure your own in Settings → Hotkeys (no default). Tab switches default to `⌥⌘1-5`. All bindings are user-customizable, powered by [KeyboardShortcuts](https://github.com/sindresorhus/KeyboardShortcuts)
 - **Smart Auto-Switch** — Automatically selects the active tab (AI working, music playing, etc.)
 - **Menu Bar Entry** — Fixed pixel-art notch icon (state is visible on the notch panel above the menubar); menu shows Now Playing controls (previous / play-pause / next) when media is active

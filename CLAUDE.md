@@ -104,6 +104,7 @@ graph LR
     subgraph External["External Processes"]
         CC["Claude Code CLI"]
         GC["Gemini CLI"]
+        CX["Codex CLI"]
     end
 
     subgraph Monitor["AICLIMonitorService"]
@@ -115,6 +116,7 @@ graph LR
     subgraph Providers["AIProvider Implementations"]
         CLS["ClaudeCodeService"]
         GPR["GeminiProvider"]
+        CXS["CodexProvider<br/>AIProvider impl<br/>~/.codex/hooks.json"]
     end
 
     subgraph Data["Data Models"]
@@ -131,12 +133,15 @@ graph LR
 
     CC -->|"hook events"| HS
     GC -->|"hook events"| HS
+    CX -->|"hook events"| HS
     HS --> CLS
     HS --> GPR
+    HS --> CXS
     CP -->|"incremental parse"| CJ
     GCP -->|"incremental parse"| GJ
     CLS --> AIS
     GPR --> AIS
+    CXS --> AIS
     AIS --> MSG
     AIS --> SA
 ```
