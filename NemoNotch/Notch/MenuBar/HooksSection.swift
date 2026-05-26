@@ -2,6 +2,7 @@ import SwiftUI
 
 struct HooksSection: View {
     @Environment(AICLIMonitorService.self) private var aiService
+    @Environment(AppSettings.self) private var appSettings
 
     var body: some View {
         if !aiService.claudeProvider.isHookInstalled {
@@ -14,12 +15,19 @@ struct HooksSection: View {
                 aiService.geminiProvider.installHooks()
             }
         }
+        if appSettings.codexEnabled, !aiService.codexProvider.isHookInstalled {
+            Button("menu.install_codex_hooks") {
+                aiService.codexProvider.installHooks()
+            }
+        }
         if showsAnyHook {
             Divider()
         }
     }
 
     private var showsAnyHook: Bool {
-        !aiService.claudeProvider.isHookInstalled || !aiService.geminiProvider.isHookInstalled
+        !aiService.claudeProvider.isHookInstalled
+            || !aiService.geminiProvider.isHookInstalled
+            || (appSettings.codexEnabled && !aiService.codexProvider.isHookInstalled)
     }
 }

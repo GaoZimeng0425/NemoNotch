@@ -299,7 +299,8 @@ struct SettingsView: View {
             )
 
             if aiService.codexProvider.isHookInstalled,
-               aiService.store.sessions(for: .codex).isEmpty {
+               aiService.store.sessions(for: .codex).isEmpty,
+               appSettings.codexEnabled {
                 Text("ai.codex.pending_trust")
                     .font(.caption)
                     .foregroundStyle(.orange)
