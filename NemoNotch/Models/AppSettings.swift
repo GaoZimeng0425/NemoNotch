@@ -88,6 +88,7 @@ final class AppSettings {
     static let claudeEnabledKey = "claudeEnabled"
     static let geminiEnabledKey = "geminiEnabled"
     static let hermesEnabledKey = "hermesEnabled"
+    static let codexEnabledKey = "codexEnabled"
 
     var claudeEnabled: Bool {
         didSet { UserDefaults.standard.set(claudeEnabled, forKey: Self.claudeEnabledKey) }
@@ -99,6 +100,10 @@ final class AppSettings {
 
     var hermesEnabled: Bool {
         didSet { UserDefaults.standard.set(hermesEnabled, forKey: Self.hermesEnabledKey) }
+    }
+
+    var codexEnabled: Bool {
+        didSet { UserDefaults.standard.set(codexEnabled, forKey: Self.codexEnabledKey) }
     }
 
     var currentLocale: Locale {
@@ -161,6 +166,8 @@ final class AppSettings {
             .object(forKey: Self.geminiEnabledKey) as? Bool ?? true
         hermesEnabled = UserDefaults.standard
             .object(forKey: Self.hermesEnabledKey) as? Bool ?? true
+        codexEnabled = UserDefaults.standard
+            .object(forKey: Self.codexEnabledKey) as? Bool ?? false
     }
 
     private static let defaultApps: [AppItem] = [
