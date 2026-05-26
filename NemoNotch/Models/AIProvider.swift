@@ -3,6 +3,7 @@ import Foundation
 enum AISource: String, Codable, CaseIterable {
     case claude
     case gemini
+    case codex
 }
 
 @MainActor
@@ -133,6 +134,8 @@ struct AISessionState: Identifiable {
             return formatClaudeModel(model)
         case .gemini:
             return formatGeminiModel(model)
+        case .codex:
+            return formatCodexModel(model)
         }
     }
 
@@ -160,6 +163,15 @@ struct AISessionState: Identifiable {
         }
         return cleaned
             .replacingOccurrences(of: "-preview", with: "")
+            .split(separator: "-")
+            .map { $0.prefix(1).uppercased() + $0.dropFirst() }
+            .joined(separator: " ")
+    }
+
+    private func formatCodexModel(_ model: String) -> String {
+        var cleaned = model
+        if cleaned.hasPrefix("gpt-") { cleaned = String(cleaned.dropFirst(4)) }
+        return cleaned
             .split(separator: "-")
             .map { $0.prefix(1).uppercased() + $0.dropFirst() }
             .joined(separator: " ")
