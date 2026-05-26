@@ -283,6 +283,31 @@ struct SettingsView: View {
 
             Divider()
 
+            // Codex
+            hookSection(
+                name: "Codex",
+                icon: "sparkles",
+                isInstalled: aiService.codexProvider.isHookInstalled,
+                onInstall: {
+                    appSettings.codexEnabled = true
+                    aiService.codexProvider.installHooks()
+                },
+                onUninstall: {
+                    aiService.codexProvider.uninstallHooks()
+                    appSettings.codexEnabled = false
+                }
+            )
+
+            if aiService.codexProvider.isHookInstalled,
+               aiService.store.sessions(for: .codex).isEmpty {
+                Text("ai.codex.pending_trust")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .padding(.leading, 26)
+            }
+
+            Divider()
+
             // Hermes Agent
             hookSection(
                 name: "Hermes Agent",
