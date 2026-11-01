@@ -7,6 +7,9 @@ enum CompletionSource: Equatable, Hashable {
     case agent // OpenClaw / Hermes multi-agent monitors
     case calendar // Calendar event due
     case notification(bundleID: String) // Notification Center message (Mail / Slack / WeChat …)
+    /// External app push (`POST /v1/toast`): the caller's SF Symbol name when
+    /// it sent a valid `sf:<name>` icon, else nil for the generic mark.
+    case external(iconSymbol: String?)
 }
 
 /// The session's host app as `AppActivator.activate` takes it: tab link →
@@ -46,6 +49,8 @@ struct CompletionItem: Equatable {
     var notice: NotificationCard?
     /// Time/place and link lines for a calendar-due card (`.calendar` source only).
     var calendar: CalendarCard?
+    /// Whole card face for an external-app push (`.external` source only).
+    var external: ExternalCardContent?
 
     /// Convenience for callers that only have name + source (multi-item merges).
     init(name: String, source: CompletionSource) {
@@ -61,6 +66,7 @@ struct CompletionItem: Equatable {
         jump = nil
         notice = nil
         calendar = nil
+        external = nil
     }
 
     init(
@@ -86,6 +92,7 @@ struct CompletionItem: Equatable {
         self.jump = jump
         notice = nil
         calendar = nil
+        external = nil
     }
 }
 
@@ -214,6 +221,8 @@ enum CompletionFlashNames {
     /// else name), preserving order. When a `new` item matches an existing
     /// key it replaces it — name included, since a session's folder or title
     /// can change between turns — but a nil rich field keeps the older value.
+    /// External items are the exception for `jump`: they replace it whole,
+    /// so a keyed re-push without `jumpBundleId` clears the jump target.
     static func merge(existing: [CompletionItem], new: [CompletionItem]) -> [CompletionItem] {
         var result = existing
         for item in new {
@@ -226,7 +235,11 @@ enum CompletionFlashNames {
                 merged.tokenDisplay = item.tokenDisplay ?? older.tokenDisplay
                 merged.duration = item.duration ?? older.duration
                 merged.path = item.path ?? older.path
-                merged.jump = item.jump ?? older.jump
+                if case .external = item.source {
+                    merged.jump = item.jump
+                } else {
+                    merged.jump = item.jump ?? older.jump
+                }
                 result[idx] = merged
             } else {
                 result.append(item)
