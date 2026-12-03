@@ -109,3 +109,25 @@
 *Tests.swift 里可以有多个顶层 @Suite。在既有文件里新增非同名 suite 时,门禁绿灯照常但新守卫
 零执行(zcode-quota-v2 评审实测:51 用例全绿,两个新 suite 在日志里零匹配,靠评审补跑兜住)。
 修法:映射时提取文件内全部顶层 suite 名(grep `^@Suite` / `^struct .*Tests\b`),不只是 basename。
+
+## 2026-12-03 fix-hud-hook-crash 收尾:CrashGuard 并发信号路径缺「真信号」守卫
+
+`handleSignal` 的并发修复(`Atomic<UInt>` 选举首发线程 + 他线程有界等待)只有
+`CrashGuardConcurrencyTests` 守着纯调度函数 `dispatchSignal`;handler 本体——真信号进入、闭包/原子量/
+`nanosleep` 在信号上下文能否运行、`posix_spawn` 是否真落地——单测零覆盖,评审只能靠 objdump 核调用面。
+旧 handler 的缺陷恰恰是「单测全绿、真崩溃时自愈丢失」:三线程同拍 SIGTRAP,后到者抢先 `SIG_DFL+raise`
+截杀首发线程,事后 A/B 探针实测 15/16 次审计行与重启双双丢失(app 离线 25 分钟)。
+拟:探针脚本(放 `scripts/`,名如 crash-guard-race-probe)——给 `LogService`/`UITestMode` 写 enum 桩后
+`swiftc -swift-version 6 -O` 直接编 `NemoNotch/Services/CrashGuard.swift`,装进最小 .app(`LSUIElement`),
+N 个线程经 `DispatchSemaphore` 同拍 `fatalError()`(brk → SIGTRAP 同步落在本线程,与生产崩溃同形);断言
+临时审计日志恰 1 行 `action=restart` + 重启标记文件存在。三个必须带上的保险(都是这次实测踩出来的):
+①home 重定向要 `HOME` + `CFFIXED_USER_HOME` 一起设(**只设 `HOME` 对 `NSHomeDirectory()` 无效**,审计行会
+静默写进真实 `~/.NemoNotch`),且破坏性场景开跑前先用非破坏模式预检 `NSHomeDirectory()` 指向临时目录;
+②探针无参启动只写标记就退出(重启脚本跑 `open -a`,否则形成复活循环),标记路径从自身可执行位置推
+(`open` 拉起的实例拿不到上述环境变量);③跑完按探针进程名清 `~/Library/Logs/DiagnosticReports/` 里的
+崩溃报告。可做 A/B(`git show <旧提交>:NemoNotch/Services/CrashGuard.swift` 再编一份)作为「守卫先见红」
+的校准。
+评审记录(fix-hud-hook-crash)的另两条教训候选(Swift 6 `DispatchWorkItem` 隐式隔离、CoreAudio 系统监听
+幂等)已进 AGENTS.md 坑总目录,评审口径为无需再硬化。顺带:`--only` 钉到单个 Swift Testing 函数时标识符
+要带括号(`NemoNotchTests/FooTests/testBar()`),不带 = 零用例执行、`mutate.sh` 判 exit 2——test.sh 用法头
+的示例写的是不带括号,宜补注。
