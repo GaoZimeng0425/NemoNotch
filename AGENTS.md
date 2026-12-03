@@ -160,10 +160,10 @@ graph LR
 
 - **屏幕重配崩溃族(根治,但纪律必须传下去)**:`didChangeScreenParametersNotification` 观察者**绝不能在通知派发栈内同步销毁/重建 NSWindow**(栈内无应用帧的 SIGSEGV,过度释放僵尸窗口;插拔屏/切模式/开合盖都触发)。重建永远 pending 标志合并 + `DispatchQueue.main.async` 推迟一 turn。附带:**NotificationCenter 的 block 观察者 `queue: .main` 在主线程 post 时可能同步执行**——别依赖它异步,自己显式推迟。
 - **CrashGuard(兜底)**:致命信号 handler 自动重启(纯 `CrashRestartPolicy`:600s 窗 ≤3 次,120s 稳定清零)。重启子进程先 `P=$PPID` 轮询 `kill -0` 等**垂死进程真死透**(直接 sleep 会在旧例死透前 open,只是激活垂死实例),`open -a` 带三次重试、失败落审计日志绝不无声消失;handler 恢复 SIG_DFL 重发信号照常写 .ips。测试宿主/`--uitest` 跳过。**App Nap 会无限期推迟 120s 清零定时器**(mach uptime;实测同一二进制用户不在场就连漏 3 晚)——无害:600s 窗读挂钟 `time(nil)`。排查"清零没触发"先问用户当时在不在机器前。
-- **改 CrashGuard 前必读 async-signal-safe 纪律**:handler 内禁一切 String/Array/Foundation 构造(malloc 重入死锁;数字格式化手写标量);缓冲 install() 时预分配;**handler 读的每个 static(含默认参数每调用点求值的策略常量)必须在 `signal()` 注册前显式触碰**——Swift static 懒初始化自己要拿锁分配;C 函数指针只能由**顶层函数引用**形成(Swift 6 拒绝静态方法引用和捕上下文闭包,文件尾有 trampoline);`ftruncate`/`sscanf`/`localtime` 都不安全(状态文件定长记录、手写解析、只记 epoch 秒)。
+- **改 CrashGuard 前必读 async-signal-safe 纪律**:handler 内禁一切 String/Array/Foundation 构造(malloc 重入死锁;数字格式化手写标量);缓冲 install() 时预分配;**handler 读的每个 static(含默认参数每调用点求值的策略常量与 `Atomic<UInt>` 线程槽)必须在 `signal()` 注册前显式触碰**——Swift static 懒初始化自己要拿锁分配;C 函数指针只能由**顶层函数引用**形成(Swift 6 拒绝静态方法引用和捕上下文闭包,文件尾有 trampoline);`ftruncate`/`sscanf`/`localtime` 都不安全(状态文件定长记录、手写解析、只记 epoch 秒)。**多线程并发撞信号**:用 `Atomic<UInt>` 区分同线程重入(立刻终结防死锁)与他线程并发(`nanosleep` + `time(nil)` 有界等待首发完成审计与 `posix_spawn`,绝不立刻 `SIG_DFL+raise` 截杀——2026-12-03 三线程并发 SIGTRAP 导致未重启实案)。
 - **设置窗口用普通 `Window` scene,不是 `Settings` scene**:`Settings` 强制 preference 风工具栏(侧栏钮挤到标题下第二行)+ 不可调宽,且**每次工具栏变动都重新强加**(侧栏折叠动画每帧和 SwiftUI 打架;AppKit 补丁只盖住第一次)。scene 级 `.defaultSize(width:height:)` 是尺寸旋钮(内容 root 的 idealW/H 被忽略);saved autosave frame 会覆盖默认——有意。侧栏自带开关用自置 `ToolbarItem(placement: .navigation)` + `.toolbar(removing: .sidebarToggle)`(内置钮在展开动画开头被挤进 » 溢出菜单,AX 帧级实测每次闪)。`.defaultLaunchBehavior(.suppressed)` 而非 `.restorationBehavior(.disabled)`(后者连 frame autosave 一起丢)。**别再手搓窗口 chrome**(三轮可见接缝后整删)。
 - 刘海窗口层级固定 `.statusBar + 8`,属性 `fullScreenAuxiliary` + `stationary` + `canJoinAllSpaces`。
-- Swift 6 分布式通知/回调进 MainActor:`Notification` 不是 Sendable,先取值再 hop(见锁屏节)。
+- Swift 6 分布式通知/回调进 MainActor:`Notification` 不是 Sendable,先取值再 hop(见锁屏节)。**`@MainActor` 方法里构造的 `DispatchWorkItem` 闭包会隐式继承 `@MainActor` 隔离**——交给全局队列执行会在入口撞 `_dispatch_assert_queue_fail` SIGTRAP(`HookServer.armRequestDeadline` 2026-12-03 实案),排程必须用主队列。
 
 ### 媒体
 
@@ -173,6 +173,7 @@ graph LR
 - **isPlaying 乐观更新 + guard 自愈**:点播放先设乐观值,CLI 轮询不同意时 guard 保护乐观值,一致(或 3s 硬过期)后 CLI 赢;播放器自己的分布式通知也触发刷新加速收敛。按钮永不滞后/闪烁/卡死。
 - **seek 一律绝对定位**:`seek(toAbsolute:)` → `MRMediaRemoteSetElapsedTime`,Spotify 也认(它拒的是相对 SkipBackward/Forward 命令,不是绝对定位)。`supportsSeeking` 就是 `duration > 0`,没有按播放器的能力门。
 - 封面主色(`ArtworkColor`)在主线程外算,只在封面字节变化时重算。
+- **CoreAudio `kAudioHardwarePropertyDefaultOutputDevice` 监听生命周期内只注册一次并保存注销闭包**(`@convention(block)` 固定 block 指针以匹配 `AudioObjectRemovePropertyListenerBlock`):每次设备重绑都重复注册会让系统监听器按 2^N 翻倍,连续运行数日后一次切设备即可堵死主队列并刷爆全部 7MB 日志(`HUDService` 2026-12-03 实案)。
 
 ### 蓝牙 / IOKit(实测坑密度最高的区)
 
