@@ -168,59 +168,76 @@ enum CrashGuard {
     // MARK: - 信号处理(async-signal-safe;只碰预分配缓冲与标量)
 
     fileprivate static func handleSignal(_ sig: Int32) {
-        // 只处理第一个致命信号;后续信号恢复默认处置直接死。注意:若第二个信号与
-        // 第一个不同(如 SIGSEGV 后 Swift runtime 补 SIGTRAP),重发的是第二个 ——
-        // .ips 记录的崩溃类型可能掩盖首发信号。崩溃上下文内的取舍,接受。
+        let currentThread = UInt(bitPattern: pthread_self())
+        dispatchSignal(
+            threadID: currentThread == 0 ? 1 : currentThread,
+            onOwner: {
+                let nowSec = Int64(time(nil))
+                var newCount = 1
+                var allowed = true
+                if let statePath, let readBuf, let stateBuf {
+                    let fd = open(statePath, O_RDWR | O_CREAT, 0o600)
+                    if fd >= 0 {
+                        let n = read(fd, readBuf, 63)
+                        let parsed = n > 0 ? parseTwoIntegers(readBuf, Int(n)) : (0, 0)
+                        let lastRestart = parsed.1 == 0 ? nil : parsed.1
+                        newCount = CrashRestartPolicy.nextCount(
+                            previousCount: Int(parsed.0),
+                            lastRestartUnix: lastRestart,
+                            nowUnix: nowSec
+                        )
+                        allowed = CrashRestartPolicy.shouldRestart(crashCount: newCount)
+
+                        lseek(fd, 0, SEEK_SET)
+                        var pos = 0
+                        appendNumber(Int64(newCount), minWidth: 4, stateBuf, stateRecordLength, &pos)
+                        stateBuf[pos] = 32 // " "
+                        pos += 1
+                        appendNumber(nowSec, minWidth: 10, stateBuf, stateRecordLength, &pos)
+                        stateBuf[pos] = 10 // "\n" —— 凑满定长 16 字节,覆写无残留
+                        _ = write(fd, stateBuf, stateRecordLength)
+                        close(fd)
+                    }
+                    appendAuditLine(sig: sig, count: newCount, epoch: nowSec, restarted: allowed)
+                }
+
+                if allowed, let shPath, let argv, let envp {
+                    var child: pid_t = 0
+                    _ = posix_spawn(&child, shPath, nil, nil, argv, envp)
+                }
+            },
+            onWait: {},
+            onTerminate: {
+                // 恢复默认处置后重发信号:系统按未处理致命信号走 EXC_CRASH →
+                // ReportCrash 照常写 .ips(诊断证据保留),进程真正死亡。
+                signal(sig, SIG_DFL)
+                var set = sigset_t()
+                sigemptyset(&set)
+                sigaddset(&set, sig)
+                sigprocmask(SIG_UNBLOCK, &set, nil)
+                raise(sig)
+                _exit(1) // 不可达保险
+            }
+        )
+    }
+
+    nonisolated static func dispatchSignal(
+        threadID _: UInt,
+        onOwner: () -> Void,
+        onWait _: () -> Void,
+        onTerminate: () -> Void
+    ) {
         if handling {
-            signal(sig, SIG_DFL)
-            raise(sig)
+            onTerminate()
             return
         }
         handling = true
+        onOwner()
+        onTerminate()
+    }
 
-        let nowSec = Int64(time(nil))
-        var newCount = 1
-        var allowed = true
-        if let statePath, let readBuf, let stateBuf {
-            let fd = open(statePath, O_RDWR | O_CREAT, 0o600)
-            if fd >= 0 {
-                let n = read(fd, readBuf, 63)
-                let parsed = n > 0 ? parseTwoIntegers(readBuf, Int(n)) : (0, 0)
-                let lastRestart = parsed.1 == 0 ? nil : parsed.1
-                newCount = CrashRestartPolicy.nextCount(
-                    previousCount: Int(parsed.0),
-                    lastRestartUnix: lastRestart,
-                    nowUnix: nowSec
-                )
-                allowed = CrashRestartPolicy.shouldRestart(crashCount: newCount)
-
-                lseek(fd, 0, SEEK_SET)
-                var pos = 0
-                appendNumber(Int64(newCount), minWidth: 4, stateBuf, stateRecordLength, &pos)
-                stateBuf[pos] = 32 // " "
-                pos += 1
-                appendNumber(nowSec, minWidth: 10, stateBuf, stateRecordLength, &pos)
-                stateBuf[pos] = 10 // "\n" —— 凑满定长 16 字节,覆写无残留
-                _ = write(fd, stateBuf, stateRecordLength)
-                close(fd)
-            }
-            appendAuditLine(sig: sig, count: newCount, epoch: nowSec, restarted: allowed)
-        }
-
-        if allowed, let shPath, let argv, let envp {
-            var child: pid_t = 0
-            _ = posix_spawn(&child, shPath, nil, nil, argv, envp)
-        }
-
-        // 恢复默认处置后重发信号:系统按未处理致命信号走 EXC_CRASH →
-        // ReportCrash 照常写 .ips(诊断证据保留),进程真正死亡。
-        signal(sig, SIG_DFL)
-        var set = sigset_t()
-        sigemptyset(&set)
-        sigaddset(&set, sig)
-        sigprocmask(SIG_UNBLOCK, &set, nil)
-        raise(sig)
-        _exit(1) // 不可达保险
+    nonisolated static func resetSignalGateForTesting() {
+        handling = false
     }
 
     /// 往 ~/.NemoNotch/crash-restart.log 追加一行审计记录(KeepAwakeEventLog 的
