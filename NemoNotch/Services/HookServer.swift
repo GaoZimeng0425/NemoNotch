@@ -33,7 +33,15 @@ final class HookServer {
 
     private static let maxRequestBytes = 2 << 20 // 2 MB
     private static let maxConcurrentConnections = 32
-    private static let requestDeadlineSeconds: TimeInterval = 15
+    var requestDeadlineSeconds: TimeInterval = 15
+
+    var activeConnectionCount: Int {
+        activeConnections.count
+    }
+
+    var pendingDeadlineCount: Int {
+        connectionDeadlines.count
+    }
 
     private static var tokenFilePath: String {
         NSHomeDirectory() + "/.NemoNotch/hook-token"
@@ -196,25 +204,27 @@ final class HookServer {
     }
 
     /// 单连接请求截止:慢速发送、或只声明 Content-Length 永不补齐的连接,到期
-    /// 直接断开,不能无限占用内存与连接槽。
-    private func armRequestDeadline(for connection: NWConnection) {
+    /// 直接断开,不能无限占用内存与连接槽。必须在主队列触发:Swift 6 下在
+    /// `@MainActor` 方法里构造的 `DispatchWorkItem` 闭包会隐式继承 `@MainActor`
+    /// 隔离,排给全局队列到期会触发 `_dispatch_assert_queue_fail` (SIGTRAP,
+    /// 2026-12-03 .ips 实案)。
+    func armRequestDeadline(for connection: NWConnection) {
         let id = ObjectIdentifier(connection)
         let item = DispatchWorkItem { [weak self] in
-            Task { @MainActor [weak self] in
-                guard let self, connectionDeadlines[id] != nil else { return }
-                retireConnection(connection)
-                connection.cancel()
-                LogService.warn("HookServer: closed connection (request deadline)", category: "HookServer")
-            }
+            guard let self, connectionDeadlines[id] != nil else { return }
+            retireConnection(connection)
+            connection.cancel()
+            LogService.warn("HookServer: closed connection (request deadline)", category: "HookServer")
         }
         connectionDeadlines[id] = item
-        DispatchQueue.global(qos: .utility).asyncAfter(
-            deadline: .now() + Self.requestDeadlineSeconds,
-            execute: item
-        )
+        Self.scheduleRequestDeadline(after: requestDeadlineSeconds, execute: item)
     }
 
-    private func retireConnection(_ connection: NWConnection) {
+    nonisolated static func scheduleRequestDeadline(after delay: TimeInterval, execute item: DispatchWorkItem) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+    }
+
+    func retireConnection(_ connection: NWConnection) {
         let id = ObjectIdentifier(connection)
         connectionDeadlines.removeValue(forKey: id)?.cancel()
         activeConnections.remove(id)

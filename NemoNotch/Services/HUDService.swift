@@ -48,9 +48,7 @@ final class HUDService {
     private let settings: AppSettings
     private var chargingCapsuleDismissTask: Task<Void, Never>?
     private var dismissTask: Task<Void, Never>?
-    private var volumeListener: AudioObjectPropertyListenerBlock?
-    private var volumeAddress: AudioObjectPropertyAddress?
-    private var volumeDeviceID: AudioObjectID?
+    private var volumeMonitor: AudioVolumeMonitor?
 
     // Brightness
     private var brightnessTimer: Timer?
@@ -64,7 +62,11 @@ final class HUDService {
     init(settings: AppSettings) {
         self.settings = settings
         LogService.info("HUDService init start", category: "HUD")
-        setupVolumeListener()
+        let monitor = AudioVolumeMonitor(backend: .live) { [weak self] volume in
+            self?.showHUD(.volume, value: volume)
+        }
+        volumeMonitor = monitor
+        monitor.start()
         setupBrightnessMonitoring()
         setupBatteryMonitoring()
         LogService.info("HUDService init complete", category: "HUD")
@@ -82,108 +84,8 @@ final class HUDService {
                 CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .defaultMode)
             }
 
-            if let deviceID = volumeDeviceID, var address = volumeAddress, let listener = volumeListener {
-                AudioObjectRemovePropertyListenerBlock(deviceID, &address, DispatchQueue.main, listener)
-            }
+            volumeMonitor?.stop()
         }
-    }
-
-    // MARK: - Volume
-
-    private var defaultOutputDeviceID: AudioObjectID {
-        var deviceID: AudioObjectID = 0
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        var size = UInt32(MemoryLayout<AudioObjectID>.size)
-        AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &deviceID)
-        return deviceID
-    }
-
-    private func setupVolumeListener() {
-        let deviceID = defaultOutputDeviceID
-        guard deviceID != 0 else {
-            LogService.warn("No default output device", category: "HUD")
-            return
-        }
-
-        // Try VirtualMasterVolume first (works on most macOS 26 devices),
-        // fall back to VolumeScalar for older devices
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwareServiceDeviceProperty_VirtualMainVolume,
-            mScope: kAudioDevicePropertyScopeOutput,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        if !AudioObjectHasProperty(deviceID, &address) {
-            address.mSelector = kAudioDevicePropertyVolumeScalar
-        }
-        volumeAddress = address
-        volumeDeviceID = deviceID
-
-        volumeListener = { [weak self] _, _ in
-            DispatchQueue.main.async {
-                self?.readVolume()
-            }
-        }
-
-        guard let listener = volumeListener else { return }
-        let status = AudioObjectAddPropertyListenerBlock(deviceID, &address, DispatchQueue.main, listener)
-        if status != noErr {
-            LogService.warn("Failed to register volume listener: \(status)", category: "HUD")
-        } else {
-            LogService.info("Volume listener registered on device \(deviceID)", category: "HUD")
-        }
-
-        // Diagnostic: try reading volume directly
-        var diagVolume: Float = 0
-        var diagSize = UInt32(MemoryLayout<Float>.size)
-        let diagStatus = AudioObjectGetPropertyData(deviceID, &address, 0, nil, &diagSize, &diagVolume)
-        LogService.info(
-            "Volume diagnostic: status=\(diagStatus), value=\(diagVolume), device=\(deviceID)",
-            category: "HUD"
-        )
-
-        // Also listen for default device changes
-        var devChangeAddr = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        AudioObjectAddPropertyListenerBlock(
-            AudioObjectID(kAudioObjectSystemObject),
-            &devChangeAddr,
-            DispatchQueue.main
-        ) { [weak self] _, _ in
-            DispatchQueue.main.async {
-                self?.rebindVolumeListener()
-            }
-        }
-    }
-
-    private func rebindVolumeListener() {
-        if let oldID = volumeDeviceID, var addr = volumeAddress, let listener = volumeListener {
-            AudioObjectRemovePropertyListenerBlock(oldID, &addr, DispatchQueue.main, listener)
-        }
-        setupVolumeListener()
-    }
-
-    private func readVolume() {
-        let deviceID = volumeDeviceID ?? defaultOutputDeviceID
-        guard deviceID != 0 else { return }
-        var address = volumeAddress ?? AudioObjectPropertyAddress(
-            mSelector: kAudioHardwareServiceDeviceProperty_VirtualMainVolume,
-            mScope: kAudioDevicePropertyScopeOutput,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        var volume: Float = 0
-        var size = UInt32(MemoryLayout<Float>.size)
-        let status = AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, &volume)
-        guard status == noErr else { return }
-
-        LogService.info("Volume changed: \(volume)", category: "HUD")
-        showHUD(.volume, value: volume)
     }
 
     // MARK: - Brightness
@@ -361,5 +263,182 @@ final class HUDService {
                 activeHUD = nil
             }
         }
+    }
+}
+
+// MARK: - CoreAudio Volume Listener
+
+@MainActor
+struct CoreAudioVolumeBackend {
+    typealias Cancellation = () -> Void
+
+    var defaultOutputDeviceID: () -> AudioObjectID
+    var hasProperty: (AudioObjectID, AudioObjectPropertyAddress) -> Bool
+    var getVolume: (AudioObjectID, AudioObjectPropertyAddress) -> (OSStatus, Float)
+    var addListener: (
+        AudioObjectID,
+        AudioObjectPropertyAddress,
+        @escaping @MainActor () -> Void
+    ) -> (OSStatus, Cancellation)
+
+    static let live = CoreAudioVolumeBackend(
+        defaultOutputDeviceID: {
+            var deviceID: AudioObjectID = 0
+            var address = AudioObjectPropertyAddress(
+                mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            var size = UInt32(MemoryLayout<AudioObjectID>.size)
+            AudioObjectGetPropertyData(
+                AudioObjectID(kAudioObjectSystemObject),
+                &address,
+                0,
+                nil,
+                &size,
+                &deviceID
+            )
+            return deviceID
+        },
+        hasProperty: { deviceID, address in
+            var addr = address
+            return AudioObjectHasProperty(deviceID, &addr)
+        },
+        getVolume: { deviceID, address in
+            var addr = address
+            var volume: Float = 0
+            var size = UInt32(MemoryLayout<Float>.size)
+            let status = AudioObjectGetPropertyData(deviceID, &addr, 0, nil, &size, &volume)
+            return (status, volume)
+        },
+        addListener: { objectID, address, onChange in
+            var addr = address
+            let block: @convention(block) (UInt32, UnsafePointer<AudioObjectPropertyAddress>) -> Void = { _, _ in
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        onChange()
+                    }
+                }
+            }
+            let status = AudioObjectAddPropertyListenerBlock(objectID, &addr, DispatchQueue.main, block)
+            let cancel: Cancellation = {
+                var removeAddr = addr
+                AudioObjectRemovePropertyListenerBlock(objectID, &removeAddr, DispatchQueue.main, block)
+            }
+            return (status, cancel)
+        }
+    )
+}
+
+@MainActor
+final class AudioVolumeMonitor {
+    private let backend: CoreAudioVolumeBackend
+    private let onVolumeChanged: (Float) -> Void
+
+    private var cancelVolumeListener: CoreAudioVolumeBackend.Cancellation?
+    private var cancelDefaultDeviceListener: CoreAudioVolumeBackend.Cancellation?
+    private var volumeAddress: AudioObjectPropertyAddress?
+    private var volumeDeviceID: AudioObjectID?
+
+    init(backend: CoreAudioVolumeBackend, onVolumeChanged: @escaping (Float) -> Void) {
+        self.backend = backend
+        self.onVolumeChanged = onVolumeChanged
+    }
+
+    func start() {
+        bindVolumeListener()
+        registerDefaultOutputDeviceListener()
+    }
+
+    func stop() {
+        cancelVolumeListener?()
+        cancelVolumeListener = nil
+        cancelDefaultDeviceListener?()
+        cancelDefaultDeviceListener = nil
+        volumeDeviceID = nil
+        volumeAddress = nil
+    }
+
+    private func bindVolumeListener() {
+        cancelVolumeListener?()
+        cancelVolumeListener = nil
+        volumeDeviceID = nil
+        volumeAddress = nil
+
+        let deviceID = backend.defaultOutputDeviceID()
+        guard deviceID != 0 else {
+            LogService.warn("No default output device", category: "HUD")
+            return
+        }
+
+        // Try VirtualMasterVolume first (works on most macOS 26 devices),
+        // fall back to VolumeScalar for older devices
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwareServiceDeviceProperty_VirtualMainVolume,
+            mScope: kAudioDevicePropertyScopeOutput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        if !backend.hasProperty(deviceID, address) {
+            address.mSelector = kAudioDevicePropertyVolumeScalar
+        }
+        volumeAddress = address
+        volumeDeviceID = deviceID
+
+        let (status, cancel) = backend.addListener(deviceID, address) { [weak self] in
+            self?.readVolume()
+        }
+        if status != noErr {
+            LogService.warn("Failed to register volume listener: \(status)", category: "HUD")
+        } else {
+            cancelVolumeListener = cancel
+            LogService.info("Volume listener registered on device \(deviceID)", category: "HUD")
+        }
+
+        // Diagnostic: try reading volume directly
+        let (diagStatus, diagVolume) = backend.getVolume(deviceID, address)
+        LogService.info(
+            "Volume diagnostic: status=\(diagStatus), value=\(diagVolume), device=\(deviceID)",
+            category: "HUD"
+        )
+    }
+
+    /// 系统默认输出设备变更监听只在生命周期内注册一次:以前放在每次重绑都会
+    /// 执行的 setupVolumeListener 里且从不移除,导致每次切设备监听数 2^N 翻倍,
+    /// 最终在某次切换时引发主队列风暴与日志刷爆(2026-12-03 事故)。
+    private func registerDefaultOutputDeviceListener() {
+        guard cancelDefaultDeviceListener == nil else { return }
+        let devChangeAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let (status, cancel) = backend
+            .addListener(AudioObjectID(kAudioObjectSystemObject), devChangeAddr) { [weak self] in
+                self?.rebindVolumeListener()
+            }
+        if status != noErr {
+            LogService.warn("Failed to register default output device listener: \(status)", category: "HUD")
+        } else {
+            cancelDefaultDeviceListener = cancel
+        }
+    }
+
+    private func rebindVolumeListener() {
+        bindVolumeListener()
+    }
+
+    private func readVolume() {
+        let deviceID = volumeDeviceID ?? backend.defaultOutputDeviceID()
+        guard deviceID != 0 else { return }
+        let address = volumeAddress ?? AudioObjectPropertyAddress(
+            mSelector: kAudioHardwareServiceDeviceProperty_VirtualMainVolume,
+            mScope: kAudioDevicePropertyScopeOutput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let (status, volume) = backend.getVolume(deviceID, address)
+        guard status == noErr else { return }
+
+        LogService.info("Volume changed: \(volume)", category: "HUD")
+        onVolumeChanged(volume)
     }
 }
