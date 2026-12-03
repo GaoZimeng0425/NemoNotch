@@ -204,26 +204,24 @@ final class HookServer {
     }
 
     /// 单连接请求截止:慢速发送、或只声明 Content-Length 永不补齐的连接,到期
-    /// 直接断开,不能无限占用内存与连接槽。
+    /// 直接断开,不能无限占用内存与连接槽。必须在主队列触发:Swift 6 下在
+    /// `@MainActor` 方法里构造的 `DispatchWorkItem` 闭包会隐式继承 `@MainActor`
+    /// 隔离,排给全局队列到期会触发 `_dispatch_assert_queue_fail` (SIGTRAP,
+    /// 2026-12-03 .ips 实案)。
     func armRequestDeadline(for connection: NWConnection) {
         let id = ObjectIdentifier(connection)
         let item = DispatchWorkItem { [weak self] in
-            Task { @MainActor [weak self] in
-                guard let self, connectionDeadlines[id] != nil else { return }
-                retireConnection(connection)
-                connection.cancel()
-                LogService.warn("HookServer: closed connection (request deadline)", category: "HookServer")
-            }
+            guard let self, connectionDeadlines[id] != nil else { return }
+            retireConnection(connection)
+            connection.cancel()
+            LogService.warn("HookServer: closed connection (request deadline)", category: "HookServer")
         }
         connectionDeadlines[id] = item
         Self.scheduleRequestDeadline(after: requestDeadlineSeconds, execute: item)
     }
 
     nonisolated static func scheduleRequestDeadline(after delay: TimeInterval, execute item: DispatchWorkItem) {
-        DispatchQueue.global(qos: .utility).asyncAfter(
-            deadline: .now() + delay,
-            execute: item
-        )
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
     }
 
     func retireConnection(_ connection: NWConnection) {

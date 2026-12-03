@@ -1,5 +1,6 @@
 import Foundation
 @testable import NemoNotch
+import Synchronization
 import Testing
 
 /// Regression tests for the 2026-12-03 CrashGuard concurrent-signal race:
@@ -67,5 +68,29 @@ struct CrashGuardConcurrencyTests {
             "reentry-terminate",
             "owner-terminate",
         ])
+    }
+
+    @Test("concurrent racers elect strictly one owner while all others wait")
+    func concurrentRacersElectExactlyOneOwner() {
+        CrashGuard.resetSignalGateForTesting()
+        defer { CrashGuard.resetSignalGateForTesting() }
+
+        let ownerCount = Atomic<Int>(0)
+        let waitCount = Atomic<Int>(0)
+        let terminateCount = Atomic<Int>(0)
+        let racers = 16
+
+        DispatchQueue.concurrentPerform(iterations: racers) { idx in
+            CrashGuard.dispatchSignal(
+                threadID: UInt(idx + 1),
+                onOwner: { _ = ownerCount.add(1, ordering: .relaxed) },
+                onWait: { _ = waitCount.add(1, ordering: .relaxed) },
+                onTerminate: { _ = terminateCount.add(1, ordering: .relaxed) }
+            )
+        }
+
+        #expect(ownerCount.load(ordering: .relaxed) == 1)
+        #expect(waitCount.load(ordering: .relaxed) == racers - 1)
+        #expect(terminateCount.load(ordering: .relaxed) == racers)
     }
 }

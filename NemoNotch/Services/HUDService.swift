@@ -336,6 +336,7 @@ final class AudioVolumeMonitor {
     private let onVolumeChanged: (Float) -> Void
 
     private var cancelVolumeListener: CoreAudioVolumeBackend.Cancellation?
+    private var cancelDefaultDeviceListener: CoreAudioVolumeBackend.Cancellation?
     private var volumeAddress: AudioObjectPropertyAddress?
     private var volumeDeviceID: AudioObjectID?
 
@@ -345,17 +346,25 @@ final class AudioVolumeMonitor {
     }
 
     func start() {
-        setupVolumeListener()
+        bindVolumeListener()
+        registerDefaultOutputDeviceListener()
     }
 
     func stop() {
         cancelVolumeListener?()
         cancelVolumeListener = nil
+        cancelDefaultDeviceListener?()
+        cancelDefaultDeviceListener = nil
         volumeDeviceID = nil
         volumeAddress = nil
     }
 
-    private func setupVolumeListener() {
+    private func bindVolumeListener() {
+        cancelVolumeListener?()
+        cancelVolumeListener = nil
+        volumeDeviceID = nil
+        volumeAddress = nil
+
         let deviceID = backend.defaultOutputDeviceID()
         guard deviceID != 0 else {
             LogService.warn("No default output device", category: "HUD")
@@ -391,22 +400,31 @@ final class AudioVolumeMonitor {
             "Volume diagnostic: status=\(diagStatus), value=\(diagVolume), device=\(deviceID)",
             category: "HUD"
         )
+    }
 
-        // Also listen for default device changes
+    /// 系统默认输出设备变更监听只在生命周期内注册一次:以前放在每次重绑都会
+    /// 执行的 setupVolumeListener 里且从不移除,导致每次切设备监听数 2^N 翻倍,
+    /// 最终在某次切换时引发主队列风暴与日志刷爆(2026-12-03 事故)。
+    private func registerDefaultOutputDeviceListener() {
+        guard cancelDefaultDeviceListener == nil else { return }
         let devChangeAddr = AudioObjectPropertyAddress(
             mSelector: kAudioHardwarePropertyDefaultOutputDevice,
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain
         )
-        _ = backend.addListener(AudioObjectID(kAudioObjectSystemObject), devChangeAddr) { [weak self] in
-            self?.rebindVolumeListener()
+        let (status, cancel) = backend
+            .addListener(AudioObjectID(kAudioObjectSystemObject), devChangeAddr) { [weak self] in
+                self?.rebindVolumeListener()
+            }
+        if status != noErr {
+            LogService.warn("Failed to register default output device listener: \(status)", category: "HUD")
+        } else {
+            cancelDefaultDeviceListener = cancel
         }
     }
 
     private func rebindVolumeListener() {
-        cancelVolumeListener?()
-        cancelVolumeListener = nil
-        setupVolumeListener()
+        bindVolumeListener()
     }
 
     private func readVolume() {
