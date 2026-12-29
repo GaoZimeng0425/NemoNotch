@@ -1,0 +1,11 @@
+1d1381012bef4e8c4198404fbb40c3c8f493613b  ./CODING_STANDARDS.md
+980dd00e679219f120c2df6d04a77c6a61cff957  ./ai/format.sh
+19105fb97b2100c9136e1e3493fc7462d26c8e75  ./ai/guard.sh
+878978d8ee7c7c09247af123f3dadb6dbd93c03e  ./hooks/commit-msg
+54c55d41b34fa6978dffc925bfabaef4bb84a001  ./hooks/pre-commit
+5c19bc6f07759604342d83f7125f4ca2c3fd8069  ./install-app.sh
+80c3817b415a0c445f48d0bcb98307d3e24bf1a7  ./install-hooks.sh
+ca5496ff87d520727119540e567598ba5929b7fd  ./limit.sh
+579e182ed14034120406b1960a2878d2e932ee33  ./lint.sh
+912b372636f5c08c815bd0e46bf5067b3b491aee  ./secrets.sh
+9adc6001cd3279ba31cc62f043c149bc6763b937  ./sign.sh

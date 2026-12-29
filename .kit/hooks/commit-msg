@@ -1,0 +1,21 @@
+#!/bin/sh
+# 合并来源检查:受保护分支只收 KIT_DEVELOP。放在这里而不是 pre-merge-commit:
+# 那一步 MERGE_HEAD 还没写好,读不到来源;而干净的自动合并又不走 pre-commit。
+set -u
+kit=$1
+[ -f "$kit/../kit.conf" ] && . "$kit/../kit.conf"
+head_file=$(git rev-parse --git-path MERGE_HEAD)
+[ -f "$head_file" ] || exit 0
+branch=$(git symbolic-ref --short HEAD 2>/dev/null)
+dev="${KIT_DEVELOP:-develop}"
+for p in ${KIT_PROTECTED-main master}; do
+  [ "$branch" = "$p" ] || continue
+  while IFS= read -r from; do  # 一次可以合多个分支,每个都要查
+    good=0
+    for ref in "refs/heads/$dev" "refs/remotes/origin/$dev" "refs/remotes/origin/$p"; do
+      [ "$(git rev-parse -q --verify "$ref")" = "$from" ] && good=1
+    done
+    [ $good = 1 ] || { echo "✋ $p 只接收 $dev 的合并" >&2; exit 1; }
+  done <"$head_file"
+done
+exit 0

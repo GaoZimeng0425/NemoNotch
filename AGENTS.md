@@ -26,7 +26,7 @@ NemoNotch/
 
 - **"build" 永远指 `./build.sh`**(arm64 默认 / `--x86`)。脚本最后一步**部署**:退出运行中的 app、替换 `/Applications/NemoNotch.app`、重启。裸 `xcodebuild build` 只写 DerivedData、不碰 /Applications,读作"我的改动没生效"。**不要自己 copy/move/install**——脚本已做。`xcodebuild` 只用于检查(编译 / test)。
 - 本机无团队证书时 `xcodebuild` 需 ad-hoc 签名参数(`test.sh` 已带):`CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM="" PROVISIONING_PROFILE_SPECIFIER=""`。签名报错会掩盖真实编译错。
-- **本地部署自签(fail-closed)**:`build.sh` 用自签身份 `NemoNotch Local Code Signing`(`scripts/make-signing-cert.sh` 创建,登录钥匙串)——ad-hoc 每次重建换 cdhash,TCC/Keychain 授权会全丢。pre-flight 用 **codesign 签探针文件**验证身份,缺失响亮失败、**绝不静默回落 ad-hoc**;逃生 `NEMONOTCH_SIGNING_IDENTITY=-`。**存在性检查不要用 `security find-identity -p codesigning`**——该过滤器隐藏无信任设置的自签证书(实测导致证书双重导入 + codesign ambiguous,要按 `-Z` 哈希清理)。CI 发布 DMG 与 test bundle 刻意保持 ad-hoc(无公证的自签在 Gatekeeper 面前与 ad-hoc 等价)。`doc-audit` 断言身份名同时登记在 build.sh 与本手册——改名要脚本、手册、证书三处一起换。
+- **本机签名(fail-closed)**:`build.sh` 走 `.kit/sign.sh`,用各 Mac 项目统一的苹果开发证书;没有有效证书就停,**绝不静默回落 ad-hoc**(每次重建换 cdhash,TCC/Keychain 授权会全丢);逃生 `KIT_SIGN_IDENTITY=-`。`.kit/` 的源头在 `macos-playbook/kit`,用那边的 sync 命令更新,不在本仓手改。本机出的 DMG 只给自己用(签名里带个人邮箱);CI 发布 DMG 与 test bundle 刻意保持 ad-hoc。`doc-audit` 断言 build.sh 与本手册都写着 `.kit/sign.sh`。
 - **版本号构建时注入,不存 pbxproj**:pbxproj 的 `MARKETING_VERSION`(1.0)只是本地占位,**别改**;`build.sh` 用最新全局 `vX.Y.Z` tag 覆盖,release workflow 用 pushed tag。
 - Release:改动全部进 main → 打 annotated tag `vX.Y.Z`(打在 PR 合并提交上)→ `git push origin <tag>` → Actions 出双架构 DMG(`build/NemoNotch-<arch>.dmg`)。main 只经 GitHub PR 收 develop(钩子拦本地 merge)。
 
