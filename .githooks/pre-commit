@@ -61,6 +61,11 @@ if [ "$branch" = "develop" ] && [ -f "$(git rev-parse --git-path MERGE_HEAD)" ];
   esac
 fi
 
+# ── 密钥、证书文件、个人邮箱(各 Mac 项目共用,见 .kit/)──
+if [ -f "$here/.kit/secrets.sh" ]; then
+  sh "$here/.kit/secrets.sh" || exit 1
+fi
+
 # ── Swift lint 门禁:SwiftFormat 自动修 + 重新暂存;SwiftLint error 级拦截 ──
 staged_swift=$(git diff --cached --name-only --diff-filter=ACM -- '*.swift')
 if [ -n "$staged_swift" ]; then

@@ -88,15 +88,14 @@ else
   echo "✅ CLAUDE.md → AGENTS.md 符号链接在位"
 fi
 
-# ── 5. 本地部署签名身份:build.sh ↔ AGENTS.md(2026-10-20 起)──
-# 证书本体只活在开发机登录钥匙串,CI 上不存在 — 所以断言的是「同一身份名
-# 同时登记在 build.sh 与本手册」,不是证书存在性(那在 CI 会假红)。发布
-# DMG(release.yml)刻意保持 ad-hoc:无公证的自签在 Gatekeeper 面前与
-# ad-hoc 等价,稳定身份只对本地装机的 TCC/Keychain 有意义。
-if grep -q 'NemoNotch Local Code Signing' build.sh && grep -q 'NemoNotch Local Code Signing' AGENTS.md; then
-  echo "✅ 本地部署签名身份:build.sh 与 AGENTS.md 登记一致(NemoNotch Local Code Signing)"
+# ── 5. 本机签名入口:build.sh ↔ AGENTS.md(2026-12-29 起统一走 .kit/sign.sh)──
+# 证书本体只活在开发机登录钥匙串,CI 上不存在,所以断言的是「两处写的是同一个
+# 签名入口,且它在仓库里」,不是证书存在性(那在 CI 会假红)。发布 DMG
+# (release.yml)刻意保持 ad-hoc。
+if [ -f .kit/sign.sh ] && grep -q '\.kit/sign\.sh sign' build.sh && grep -qF '.kit/sign.sh' AGENTS.md; then
+  echo "✅ 本机签名入口:build.sh 与 AGENTS.md 一致(.kit/sign.sh)"
 else
-  echo "❌ 本地部署签名身份漂移:build.sh 与 AGENTS.md 必须同时登记 'NemoNotch Local Code Signing'(改名要脚本、手册、证书三处一起换)" >&2
+  echo "❌ 本机签名入口漂移:build.sh 与 AGENTS.md 必须都走 .kit/sign.sh,且该文件要在仓库里" >&2
   fail=1
 fi
 

@@ -12,6 +12,18 @@
           }
         ]
       }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"$CLAUDE_PROJECT_DIR/.kit/ai/guard.sh\"",
+            "timeout": 10
+          }
+        ]
+      }
     ]
   }
 }
