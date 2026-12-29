@@ -1,6 +1,6 @@
 1d1381012bef4e8c4198404fbb40c3c8f493613b  ./CODING_STANDARDS.md
 980dd00e679219f120c2df6d04a77c6a61cff957  ./ai/format.sh
-48aa61f79740373b715942ec7d8af9c3191206c6  ./ai/guard.sh
+1686c09c8db98206bb67349a275927a3b20a67de  ./ai/guard.sh
 878978d8ee7c7c09247af123f3dadb6dbd93c03e  ./hooks/commit-msg
 54c55d41b34fa6978dffc925bfabaef4bb84a001  ./hooks/pre-commit
 61d5c0f71162169eb36815902150af5c73de8125  ./install-app.sh

@@ -14,7 +14,8 @@ verdict=$(printf '%s' "$cmd" | perl -0777 -e '
     # 多行输入的正文是文字,不是命令;交给 shell 执行的除外
     $c =~ s{([^\n]*)(?<!<)<<(?!<)-?\s*(["\x27]?)(\w+)\2([^\n]*)\n(.*?\n)??\s*\3(?=\s|\)|\z)}{
       my ($all, $head, $tail) = ($&, $1, $4);
-      "$head $tail" =~ m{(?:^|[\s|;&(/])(?:ba|z)?sh(?=\s|$)} ? $all : "$head $tail" }gse;
+      (my $own = $head) =~ s/.*(?:&&|[;|])//;  # 只看 << 所在的那一条,和它后面的管道
+      $own =~ m{(?:^|[\s(/])(?:ba|z)?sh(?=\s|$)} || $tail =~ m{\|\s*(?:\S*/)?(?:ba|z)?sh(?=\s|$)} ? $all : "$head $tail" }gse;
     my (@all, @cur, @inner, $w);
     my $word = sub { push @cur, $w if defined $w; undef $w };
     my $end  = sub { $word->(); push @all, [@cur] if @cur; @cur = () };
@@ -25,7 +26,8 @@ verdict=$(printf '%s' "$cmd" | perl -0777 -e '
       else {
         my %m = %+;
         if (defined $m{dq}) {  # 双引号里的 $(…) 照样会执行
-          my $q = $m{dq}; push @inner, $1 // $2 while $q =~ /\$\(((?:[^()]|\([^()]*\))*)\)|\x60([^\x60]*)\x60/g;
+          (my $q = $m{dq}) =~ s/\\.//gs;  # 转义过的不会执行
+          push @inner, $1 // $2 while $q =~ /\$\(((?:[^()]|\([^()]*\))*)\)|\x60([^\x60]*)\x60/g;
         }
         $w = ($w // "") . ($m{var} // $m{sq} // $m{dq} // $m{esc} // $m{ch});
       }
@@ -87,7 +89,7 @@ verdict=$(printf '%s' "$cmd" | perl -0777 -e '
       while (@w) {
         if ($w[0] =~ /^(?:then|do|else|elif|if|while|until|!|time|command|exec|nohup)$/ || $w[0] =~ /^\w+=/) { shift @w }
         elsif ($w[0] eq "env") { shift @w; while (@w && $w[0] =~ /^-/) { my $o = shift @w; shift @w if $o =~ /^-[uCPS]$/ } }
-        elsif ($w[0] eq "rtk") { shift @w; shift @w if @w && $w[0] =~ /^(?:proxy|err|test|summary)$/ }
+        elsif ($w[0] eq "rtk") { shift @w; shift @w while @w && $w[0] =~ /^(?:-.*|proxy|err|test|summary)$/ }
         elsif ($w[0] =~ /^(?:g?timeout|nice)$/) {
           my $t = shift @w;
           while (@w && $w[0] =~ /^-/) { my $o = shift @w; shift @w if $o =~ /^(?:-[skn]|--signal|--kill-after|--adjustment)$/ }
