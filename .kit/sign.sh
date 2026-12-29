@@ -1,6 +1,6 @@
 #!/bin/sh
 # 统一签名。一次性命令,跑完即止,没有等待。
-#   sign.sh check                       证书在不在、还剩几天
+#   sign.sh check [App 名]              证书在不在、还剩几天;给了 App 名,再看装着的那份会不会换签名身份
 #   sign.sh identity                    只输出证书指纹,给要自己调 codesign 的脚本用
 #   sign.sh sign <X.app> [--entitlements <包内相对路径>=<文件>]...   主程序的相对路径写 .
 #   sign.sh verify <X.app>              签名完整,且出自统一的团队
@@ -35,6 +35,12 @@ check() {
   else
     echo "⚠️  证书 $CERT_ID 30 天内过期,去 Xcode 续一张" >&2
   fi
+  # 编译前就说,别编译完才在装机那步停下。
+  dest="${KIT_INSTALL_DIR:-/Applications}/${1:-}.app"
+  [ -n "${1:-}" ] && [ -d "$dest" ] && [ "${KIT_ACCEPT_NEW_IDENTITY:-0}" != 1 ] || return 0
+  old=$(kind "$dest")
+  [ "$old" = unified ] || die "装着的 $1 签名身份不同($old → unified),换过去后系统授权要重新允许一遍。
+   确认要换:KIT_ACCEPT_NEW_IDENTITY=1 重跑一次,以后不用再加"
 }
 
 kind() {
@@ -106,7 +112,10 @@ $rel=$ent"; shift 2
   need_identity
   while IFS= read -r item; do sign_one "$item" "${item#"$app"/}"; done <"$list"
   sign_one "$app" .
-  if [ -n "${KIT_SIGN_IDENTITY:-}" ]; then echo "⚠️  按 KIT_SIGN_IDENTITY 签的,不是统一签名:$app"; else verify "$app"; fi
+  if [ -n "${KIT_SIGN_IDENTITY:-}" ]; then
+    codesign --verify --deep --strict "$app" || die "签名校验失败:$app"
+    echo "⚠️  按 KIT_SIGN_IDENTITY 签的,不是统一签名:$app"
+  else verify "$app"; fi
 }
 
 verify() {
@@ -123,7 +132,7 @@ EOF
 
 cmd="${1:-}"; [ $# -gt 0 ] && shift
 case "$cmd" in
-  check) check ;;
+  check) check "$@" ;;
   identity) need_identity; echo "$IDENTITY" ;;
   sign|verify|kind) [ $# -ge 1 ] || die "缺 app 路径"; "$cmd" "$@" ;;
   *) sed -n '2,7p' "$0" >&2; exit 2 ;;

@@ -23,6 +23,8 @@ else
   tree=$root
 fi
 bad=0
+[ -f "$root/kit.conf" ] && . "$root/kit.conf"
+strict=--strict; [ "${KIT_LINT_STRICT:-1}" = 1 ] || strict=""
 run() { # <工具> <配置> <参数…>
   tool=$1 conf=$2; shift 2
   if [ ! -f "$tree/$conf" ]; then
@@ -38,6 +40,6 @@ run() { # <工具> <配置> <参数…>
   sed "s|$tree/||g; s|${tree#/private}/||g" "$tmp/out" >&2
   bad=1
 }
-run swiftlint .swiftlint.yml lint --strict --quiet --force-exclude
+run swiftlint .swiftlint.yml lint $strict --quiet --force-exclude
 run swiftformat .swiftformat --lint
 [ $bad = 0 ] || { echo "✋ Swift 检查没过。排版问题用 swiftformat <文件> 修,再 git add" >&2; exit 1; }

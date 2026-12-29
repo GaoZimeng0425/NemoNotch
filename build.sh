@@ -38,7 +38,7 @@ echo "==> Version: $VERSION (build $BUILD_NUMBER)"
 # ── 本机签名:统一的苹果开发证书,规则在 .kit/sign.sh ──
 # 编译前先查证书:没有有效的就停,不退回临时签名(身份一变,系统授权全丢)。
 # 临时改用 ad-hoc:KIT_SIGN_IDENTITY=- ./build.sh
-sh .kit/sign.sh check
+sh .kit/sign.sh check "$APP_NAME"
 
 # Clean previous build
 rm -rf "$BUILD_DIR"

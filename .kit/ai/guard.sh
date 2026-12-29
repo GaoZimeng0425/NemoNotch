@@ -11,23 +11,37 @@ verdict=$(printf '%s' "$cmd" | perl -0777 -e '
   sub split_commands {
     my ($c) = @_;
     $c =~ s/\\\n/ /g;
-    $c =~ s/\bcat\s*<<-?\s*(["\x27]?)(\w+)\1[^\n]*\n.*?\n\s*\2(?=\s|\)|\z)/cat/gs;  # cat 的正文是文字,不是命令
-    my (@all, @cur, $w);
+    # 多行输入的正文是文字,不是命令;交给 shell 执行的除外
+    $c =~ s{([^\n]*)(?<!<)<<(?!<)-?\s*(["\x27]?)(\w+)\2([^\n]*)\n(.*?\n)??\s*\3(?=\s|\)|\z)}{
+      my ($all, $head, $tail) = ($&, $1, $4);
+      "$head $tail" =~ m{(?:^|[\s|;&(/])(?:ba|z)?sh(?=\s|$)} ? $all : "$head $tail" }gse;
+    my (@all, @cur, @inner, $w);
     my $word = sub { push @cur, $w if defined $w; undef $w };
     my $end  = sub { $word->(); push @all, [@cur] if @cur; @cur = () };
     while ($c =~ /\G(?:(?<sp>[ \t]+)|(?<var>\$\{[^}]*\})|(?<sep>[;&|\n(){}\x60]+)|\x27(?<sq>[^\x27]*)\x27|"(?<dq>(?:[^"\\]|\\.)*)"|\\(?<esc>.)|(?<ch>.))/gcs) {
       if (defined $+{sp}) { $word->() }
       elsif (defined $+{sep}) { $end->() }
       elsif (defined $+{ch} && $+{ch} eq "#" && !defined $w) { $c =~ /\G[^\n]*/gc }
-      else { $w = ($w // "") . ($+{var} // $+{sq} // $+{dq} // $+{esc} // $+{ch}) }
+      else {
+        my %m = %+;
+        if (defined $m{dq}) {  # 双引号里的 $(…) 照样会执行
+          my $q = $m{dq}; push @inner, $1 // $2 while $q =~ /\$\(((?:[^()]|\([^()]*\))*)\)|\x60([^\x60]*)\x60/g;
+        }
+        $w = ($w // "") . ($m{var} // $m{sq} // $m{dq} // $m{esc} // $m{ch});
+      }
     }
     $end->();
+    push @all, split_commands($_) for @inner;
     return @all;
   }
 
   sub git {
     my @a = @_;
-    while (@a && $a[0] =~ /^-/) { my $o = shift @a; shift @a if $o =~ /^(?:-[Cc]|--git-dir|--work-tree|--namespace)$/ }
+    while (@a && $a[0] =~ /^-/) {
+      my $o = shift @a;
+      my $v = $o =~ /^(?:-[Cc]|--git-dir|--work-tree|--namespace)$/ ? shift @a // "" : "";
+      $deny{"不许绕开提交检查"} = 1 if $o eq "-c" && $v =~ /^core\.hookspath=/i;
+    }
     my $sub = shift @a // return;
     my @args;
     while (@a) {  # 去掉提交说明之类的选项值
@@ -71,7 +85,14 @@ verdict=$(printf '%s' "$cmd" | perl -0777 -e '
     for my $cmd (split_commands($text)) {
       my @w = @$cmd;
       while (@w) {
-        if ($w[0] =~ /^(?:then|do|else|elif|if|while|until|!|time|command|exec|nohup|env)$/ || $w[0] =~ /^\w+=/) { shift @w }
+        if ($w[0] =~ /^(?:then|do|else|elif|if|while|until|!|time|command|exec|nohup)$/ || $w[0] =~ /^\w+=/) { shift @w }
+        elsif ($w[0] eq "env") { shift @w; while (@w && $w[0] =~ /^-/) { my $o = shift @w; shift @w if $o =~ /^-[uCPS]$/ } }
+        elsif ($w[0] eq "rtk") { shift @w; shift @w if @w && $w[0] =~ /^(?:proxy|err|test|summary)$/ }
+        elsif ($w[0] =~ /^(?:g?timeout|nice)$/) {
+          my $t = shift @w;
+          while (@w && $w[0] =~ /^-/) { my $o = shift @w; shift @w if $o =~ /^(?:-[skn]|--signal|--kill-after|--adjustment)$/ }
+          shift @w if $t ne "nice";  # 时长
+        }
         elsif ($w[0] eq "xargs") { shift @w; while (@w && $w[0] =~ /^-/) { my $o = shift @w; shift @w if $o =~ /^-[nIPL]$/ } }
         else { last }
       }
