@@ -6,8 +6,8 @@ import IOKit.ps
 import SwiftUI
 
 /// One transient power-source event for the notch capsule. `id` is fresh per
-/// event so a rapid plug→unplug reads as a new capsule, not an edit of the
-/// showing one.
+/// event so a rapid plug→unplug swaps the capsule's content (fade + re-fit)
+/// rather than silently editing the showing text.
 struct ChargingCapsuleEvent: Equatable {
     let id = UUID()
     let percent: Int
@@ -19,11 +19,10 @@ struct ChargingCapsuleEvent: Equatable {
     /// Capsule label, e.g. "正在充电 · 87%". Keys are format strings in the
     /// String Catalog (managed via scripts/xcstrings.py, not extracted).
     var text: String {
-        let key: String
-        if externalConnected {
-            key = isCharging ? "charging.connected %d%%" : "charging.plugged %d%%"
+        let key: String = if externalConnected {
+            isCharging ? "charging.connected %d%%" : "charging.plugged %d%%"
         } else {
-            key = "charging.disconnected %d%%"
+            "charging.disconnected %d%%"
         }
         return String(format: String(localized: String.LocalizationValue(key)), percent)
     }
@@ -49,9 +48,7 @@ final class HUDService {
     private let settings: AppSettings
     private var chargingCapsuleDismissTask: Task<Void, Never>?
     private var dismissTask: Task<Void, Never>?
-    private var volumeListener: AudioObjectPropertyListenerBlock?
-    private var volumeAddress: AudioObjectPropertyAddress?
-    private var volumeDeviceID: AudioObjectID?
+    private var volumeMonitor: AudioVolumeMonitor?
 
     // Brightness
     private var brightnessTimer: Timer?
@@ -60,14 +57,16 @@ final class HUDService {
 
     // Battery
     private var batteryRunLoopSource: CFRunLoopSource?
-    private var lastBatteryLevel: Int = -1
-    private var lastChargingState: Bool?
-    private var lastExternalConnected: Bool?
+    private var lastPowerReading: PowerSourceReading?
 
     init(settings: AppSettings) {
         self.settings = settings
         LogService.info("HUDService init start", category: "HUD")
-        setupVolumeListener()
+        let monitor = AudioVolumeMonitor(backend: .live) { [weak self] volume in
+            self?.showHUD(.volume, value: volume)
+        }
+        volumeMonitor = monitor
+        monitor.start()
         setupBrightnessMonitoring()
         setupBatteryMonitoring()
         LogService.info("HUDService init complete", category: "HUD")
@@ -76,115 +75,17 @@ final class HUDService {
     deinit {
         MainActor.assumeIsolated {
             brightnessTimer?.invalidate()
-            if let handle = displayServicesHandle { dlclose(handle) }
+            if let handle = displayServicesHandle {
+                dlclose(handle)
+            }
             chargingCapsuleDismissTask?.cancel()
 
             if let source = batteryRunLoopSource {
                 CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .defaultMode)
             }
 
-            if let deviceID = volumeDeviceID, var address = volumeAddress, let listener = volumeListener {
-                AudioObjectRemovePropertyListenerBlock(deviceID, &address, DispatchQueue.main, listener)
-            }
+            volumeMonitor?.stop()
         }
-    }
-
-    // MARK: - Volume
-
-    private var defaultOutputDeviceID: AudioObjectID {
-        var deviceID: AudioObjectID = 0
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        var size = UInt32(MemoryLayout<AudioObjectID>.size)
-        AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &deviceID)
-        return deviceID
-    }
-
-    private func setupVolumeListener() {
-        let deviceID = defaultOutputDeviceID
-        guard deviceID != 0 else {
-            LogService.warn("No default output device", category: "HUD")
-            return
-        }
-
-        // Try VirtualMasterVolume first (works on most macOS 26 devices),
-        // fall back to VolumeScalar for older devices
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwareServiceDeviceProperty_VirtualMainVolume,
-            mScope: kAudioDevicePropertyScopeOutput,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        if !AudioObjectHasProperty(deviceID, &address) {
-            address.mSelector = kAudioDevicePropertyVolumeScalar
-        }
-        volumeAddress = address
-        volumeDeviceID = deviceID
-
-        volumeListener = { [weak self] _, _ in
-            DispatchQueue.main.async {
-                self?.readVolume()
-            }
-        }
-
-        guard let listener = volumeListener else { return }
-        let status = AudioObjectAddPropertyListenerBlock(deviceID, &address, DispatchQueue.main, listener)
-        if status != noErr {
-            LogService.warn("Failed to register volume listener: \(status)", category: "HUD")
-        } else {
-            LogService.info("Volume listener registered on device \(deviceID)", category: "HUD")
-        }
-
-        // Diagnostic: try reading volume directly
-        var diagVolume: Float = 0
-        var diagSize = UInt32(MemoryLayout<Float>.size)
-        let diagStatus = AudioObjectGetPropertyData(deviceID, &address, 0, nil, &diagSize, &diagVolume)
-        LogService.info(
-            "Volume diagnostic: status=\(diagStatus), value=\(diagVolume), device=\(deviceID)",
-            category: "HUD"
-        )
-
-        // Also listen for default device changes
-        var devChangeAddr = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        AudioObjectAddPropertyListenerBlock(
-            AudioObjectID(kAudioObjectSystemObject),
-            &devChangeAddr,
-            DispatchQueue.main
-        ) { [weak self] _, _ in
-            DispatchQueue.main.async {
-                self?.rebindVolumeListener()
-            }
-        }
-    }
-
-    private func rebindVolumeListener() {
-        if let oldID = volumeDeviceID, var addr = volumeAddress, let listener = volumeListener {
-            AudioObjectRemovePropertyListenerBlock(oldID, &addr, DispatchQueue.main, listener)
-        }
-        setupVolumeListener()
-    }
-
-    private func readVolume() {
-        let deviceID = volumeDeviceID ?? defaultOutputDeviceID
-        guard deviceID != 0 else { return }
-        var address = volumeAddress ?? AudioObjectPropertyAddress(
-            mSelector: kAudioHardwareServiceDeviceProperty_VirtualMainVolume,
-            mScope: kAudioDevicePropertyScopeOutput,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        var volume: Float = 0
-        var size = UInt32(MemoryLayout<Float>.size)
-        let status = AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, &volume)
-        guard status == noErr else { return }
-
-        LogService.info("Volume changed: \(volume)", category: "HUD")
-        showHUD(.volume, value: volume)
     }
 
     // MARK: - Brightness
@@ -246,18 +147,17 @@ final class HUDService {
             }
             brightnessTimer = timer
             RunLoop.main.add(timer, forMode: .common)
-        } else if lastBrightness >= 0 {
-            // No change — slow back down
-            if let timer = brightnessTimer, timer.timeInterval < 1.0 {
-                timer.invalidate()
-                let slowTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
-                    DispatchQueue.main.async {
-                        self?.readBrightness()
-                    }
+        } else if lastBrightness >= 0,
+                  // No change — slow back down
+                  let timer = brightnessTimer, timer.timeInterval < 1.0 {
+            timer.invalidate()
+            let slowTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+                DispatchQueue.main.async {
+                    self?.readBrightness()
                 }
-                brightnessTimer = slowTimer
-                RunLoop.main.add(slowTimer, forMode: .common)
             }
+            brightnessTimer = slowTimer
+            RunLoop.main.add(slowTimer, forMode: .common)
         }
 
         lastBrightness = brightness
@@ -287,54 +187,36 @@ final class HUDService {
         guard let blob = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
               let sources = IOPSCopyPowerSourcesList(blob)?.takeRetainedValue() as? [CFTypeRef] else { return }
 
-        for source in sources {
-            // Get rule: the description dictionary is owned by `blob`, not the
-            // caller — takeRetainedValue over-releases it and SIGSEGVs later
-            // (bit us 2026-04 and again 2026-09, keep this takeUnretained).
-            guard let info = IOPSGetPowerSourceDescription(blob, source)?.takeUnretainedValue() as? [String: Any]
-            else { continue }
-            let capacity = (info[kIOPSCurrentCapacityKey] as? Int) ?? 0
-            let charging = info[kIOPSIsChargingKey] as? Bool ?? false
-            // "AC Power" state == adapter present. There is no public
-            // "external connected" bool key — Power Source State is the
-            // public signal for it (kIOPSExternalConnectedKey is private).
-            let powerState = info[kIOPSPowerSourceStateKey] as? String
-            let externalConnected = powerState.map { $0 == kIOPSACPowerValue } ?? charging
+        // Get rule: the description dictionary is owned by `blob`, not the
+        // caller — takeRetainedValue over-releases it and SIGSEGVs later
+        // (bit us 2026-04 and again 2026-09, keep this takeUnretained).
+        let descriptions = sources.compactMap {
+            IOPSGetPowerSourceDescription(blob, $0)?.takeUnretainedValue() as? [String: Any]
+        }
+        guard let reading = PowerSourceEdge.trackedReading(in: descriptions) else { return }
+        let previous = lastPowerReading
+        lastPowerReading = reading
+        guard let change = PowerSourceEdge.change(from: previous, to: reading) else { return }
 
-            // First reading only seeds the baseline: power being already
-            // connected at launch is not a "change" (the old code seeded
-            // `lastChargingState` as nil, so every cold launch popped the
-            // battery HUD once for nothing).
-            if lastExternalConnected == nil {
-                lastBatteryLevel = capacity
-                lastChargingState = charging
-                lastExternalConnected = externalConnected
-                return
-            }
+        LogService.info(
+            "Battery changed: \(reading.capacity)% charging=\(reading.isCharging) external=\(reading.externalConnected)",
+            category: "HUD"
+        )
 
-            let levelChanged = capacity != lastBatteryLevel
-            let chargingChanged = charging != lastChargingState
-            let powerEdge = externalConnected != lastExternalConnected
-            guard levelChanged || chargingChanged || powerEdge else { return }
-
-            lastBatteryLevel = capacity
-            lastChargingState = charging
-            lastExternalConnected = externalConnected
-            LogService.info(
-                "Battery changed: \(capacity)% charging=\(charging) external=\(externalConnected)",
-                category: "HUD"
+        if change.powerEdge {
+            showChargingCapsule(
+                percent: reading.capacity,
+                isCharging: reading.isCharging,
+                externalConnected: reading.externalConnected
             )
-
-            if powerEdge {
-                showChargingCapsule(percent: capacity, isCharging: charging, externalConnected: externalConnected)
-            }
-            // 10%-milestone pills stay; power/charging edges pop the pill only
-            // when the notch capsule is disabled (otherwise double prompts).
-            if capacity % 10 == 0 || ((powerEdge || chargingChanged) && !settings.chargingCapsuleEnabled) {
-                // Round to nearest 10 for consistent look
-                let displayLevel = Int((Double(capacity) / 10.0).rounded()) * 10
-                showHUD(.battery(charging: charging), value: Float(min(max(displayLevel, 0), 100)) / 100.0)
-            }
+        }
+        // 10%-milestone pills stay; power/charging edges pop the pill only
+        // when the notch capsule is disabled (otherwise double prompts).
+        if reading.capacity % 10 == 0
+            || ((change.powerEdge || change.chargingChanged) && !settings.chargingCapsuleEnabled) {
+            // Round to nearest 10 for consistent look
+            let displayLevel = Int((Double(reading.capacity) / 10.0).rounded()) * 10
+            showHUD(.battery(charging: reading.isCharging), value: Float(min(max(displayLevel, 0), 100)) / 100.0)
         }
     }
 
@@ -360,7 +242,7 @@ final class HUDService {
         chargingCapsuleDismissTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(NotchConstants.notchCapsuleDwell))
             guard let self, !Task.isCancelled else { return }
-            self.chargingCapsule = nil
+            chargingCapsule = nil
         }
     }
 
@@ -381,5 +263,182 @@ final class HUDService {
                 activeHUD = nil
             }
         }
+    }
+}
+
+// MARK: - CoreAudio Volume Listener
+
+@MainActor
+struct CoreAudioVolumeBackend {
+    typealias Cancellation = () -> Void
+
+    var defaultOutputDeviceID: () -> AudioObjectID
+    var hasProperty: (AudioObjectID, AudioObjectPropertyAddress) -> Bool
+    var getVolume: (AudioObjectID, AudioObjectPropertyAddress) -> (OSStatus, Float)
+    var addListener: (
+        AudioObjectID,
+        AudioObjectPropertyAddress,
+        @escaping @MainActor () -> Void
+    ) -> (OSStatus, Cancellation)
+
+    static let live = CoreAudioVolumeBackend(
+        defaultOutputDeviceID: {
+            var deviceID: AudioObjectID = 0
+            var address = AudioObjectPropertyAddress(
+                mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            var size = UInt32(MemoryLayout<AudioObjectID>.size)
+            AudioObjectGetPropertyData(
+                AudioObjectID(kAudioObjectSystemObject),
+                &address,
+                0,
+                nil,
+                &size,
+                &deviceID
+            )
+            return deviceID
+        },
+        hasProperty: { deviceID, address in
+            var addr = address
+            return AudioObjectHasProperty(deviceID, &addr)
+        },
+        getVolume: { deviceID, address in
+            var addr = address
+            var volume: Float = 0
+            var size = UInt32(MemoryLayout<Float>.size)
+            let status = AudioObjectGetPropertyData(deviceID, &addr, 0, nil, &size, &volume)
+            return (status, volume)
+        },
+        addListener: { objectID, address, onChange in
+            var addr = address
+            let block: @convention(block) (UInt32, UnsafePointer<AudioObjectPropertyAddress>) -> Void = { _, _ in
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        onChange()
+                    }
+                }
+            }
+            let status = AudioObjectAddPropertyListenerBlock(objectID, &addr, DispatchQueue.main, block)
+            let cancel: Cancellation = {
+                var removeAddr = addr
+                AudioObjectRemovePropertyListenerBlock(objectID, &removeAddr, DispatchQueue.main, block)
+            }
+            return (status, cancel)
+        }
+    )
+}
+
+@MainActor
+final class AudioVolumeMonitor {
+    private let backend: CoreAudioVolumeBackend
+    private let onVolumeChanged: (Float) -> Void
+
+    private var cancelVolumeListener: CoreAudioVolumeBackend.Cancellation?
+    private var cancelDefaultDeviceListener: CoreAudioVolumeBackend.Cancellation?
+    private var volumeAddress: AudioObjectPropertyAddress?
+    private var volumeDeviceID: AudioObjectID?
+
+    init(backend: CoreAudioVolumeBackend, onVolumeChanged: @escaping (Float) -> Void) {
+        self.backend = backend
+        self.onVolumeChanged = onVolumeChanged
+    }
+
+    func start() {
+        bindVolumeListener()
+        registerDefaultOutputDeviceListener()
+    }
+
+    func stop() {
+        cancelVolumeListener?()
+        cancelVolumeListener = nil
+        cancelDefaultDeviceListener?()
+        cancelDefaultDeviceListener = nil
+        volumeDeviceID = nil
+        volumeAddress = nil
+    }
+
+    private func bindVolumeListener() {
+        cancelVolumeListener?()
+        cancelVolumeListener = nil
+        volumeDeviceID = nil
+        volumeAddress = nil
+
+        let deviceID = backend.defaultOutputDeviceID()
+        guard deviceID != 0 else {
+            LogService.warn("No default output device", category: "HUD")
+            return
+        }
+
+        // Try VirtualMasterVolume first (works on most macOS 26 devices),
+        // fall back to VolumeScalar for older devices
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwareServiceDeviceProperty_VirtualMainVolume,
+            mScope: kAudioDevicePropertyScopeOutput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        if !backend.hasProperty(deviceID, address) {
+            address.mSelector = kAudioDevicePropertyVolumeScalar
+        }
+        volumeAddress = address
+        volumeDeviceID = deviceID
+
+        let (status, cancel) = backend.addListener(deviceID, address) { [weak self] in
+            self?.readVolume()
+        }
+        if status != noErr {
+            LogService.warn("Failed to register volume listener: \(status)", category: "HUD")
+        } else {
+            cancelVolumeListener = cancel
+            LogService.info("Volume listener registered on device \(deviceID)", category: "HUD")
+        }
+
+        // Diagnostic: try reading volume directly
+        let (diagStatus, diagVolume) = backend.getVolume(deviceID, address)
+        LogService.info(
+            "Volume diagnostic: status=\(diagStatus), value=\(diagVolume), device=\(deviceID)",
+            category: "HUD"
+        )
+    }
+
+    /// 系统默认输出设备变更监听只在生命周期内注册一次:以前放在每次重绑都会
+    /// 执行的 setupVolumeListener 里且从不移除,导致每次切设备监听数 2^N 翻倍,
+    /// 最终在某次切换时引发主队列风暴与日志刷爆(2026-12-03 事故)。
+    private func registerDefaultOutputDeviceListener() {
+        guard cancelDefaultDeviceListener == nil else { return }
+        let devChangeAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let (status, cancel) = backend
+            .addListener(AudioObjectID(kAudioObjectSystemObject), devChangeAddr) { [weak self] in
+                self?.rebindVolumeListener()
+            }
+        if status != noErr {
+            LogService.warn("Failed to register default output device listener: \(status)", category: "HUD")
+        } else {
+            cancelDefaultDeviceListener = cancel
+        }
+    }
+
+    private func rebindVolumeListener() {
+        bindVolumeListener()
+    }
+
+    private func readVolume() {
+        let deviceID = volumeDeviceID ?? backend.defaultOutputDeviceID()
+        guard deviceID != 0 else { return }
+        let address = volumeAddress ?? AudioObjectPropertyAddress(
+            mSelector: kAudioHardwareServiceDeviceProperty_VirtualMainVolume,
+            mScope: kAudioDevicePropertyScopeOutput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let (status, volume) = backend.getVolume(deviceID, address)
+        guard status == noErr else { return }
+
+        LogService.info("Volume changed: \(volume)", category: "HUD")
+        onVolumeChanged(volume)
     }
 }

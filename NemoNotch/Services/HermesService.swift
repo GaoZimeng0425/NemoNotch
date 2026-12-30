@@ -46,7 +46,7 @@ final class HermesService: MultiAgentMonitor {
 
         // Refresh hermes-hook-sender.sh on launch when hooks are installed, so
         // socket path migrations take effect without requiring re-install.
-        if isHookInstalled {
+        if isHookInstalled, UITestMode.ownsSharedHookConfig {
             do {
                 try HermesHookInstaller.refreshScript()
             } catch {
@@ -56,7 +56,7 @@ final class HermesService: MultiAgentMonitor {
     }
 
     func connect() {
-        guard isInstalled else { return }
+        guard isInstalled, pollTimer == nil else { return }
         LogService.info("Starting Hermes monitoring (FSEvents + polling fallback)", category: "HermesService")
         startWatching()
         refreshSessions()

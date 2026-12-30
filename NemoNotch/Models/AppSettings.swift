@@ -28,18 +28,6 @@ final class AppSettings {
         }
     }
 
-    var launcherApps: [AppItem] {
-        didSet {
-            if let data = try? JSONEncoder().encode(launcherApps) {
-                UserDefaults.standard.set(data, forKey: "launcherApps")
-            }
-        }
-    }
-
-    var monitoredApps: [String] {
-        didSet { UserDefaults.standard.set(monitoredApps, forKey: "monitoredApps") }
-    }
-
     var weatherCity: String {
         didSet { UserDefaults.standard.set(weatherCity, forKey: "weatherCity") }
     }
@@ -49,30 +37,6 @@ final class AppSettings {
             UserDefaults.standard.set(language.rawValue, forKey: "language")
             updateAppleLanguages()
         }
-    }
-
-    var pomodoroWorkDuration: TimeInterval {
-        didSet { UserDefaults.standard.set(pomodoroWorkDuration, forKey: "pomodoro.workDuration") }
-    }
-
-    var pomodoroShortBreakDuration: TimeInterval {
-        didSet { UserDefaults.standard.set(pomodoroShortBreakDuration, forKey: "pomodoro.shortBreakDuration") }
-    }
-
-    var pomodoroLongBreakDuration: TimeInterval {
-        didSet { UserDefaults.standard.set(pomodoroLongBreakDuration, forKey: "pomodoro.longBreakDuration") }
-    }
-
-    var pomodoroLongBreakInterval: Int {
-        didSet { UserDefaults.standard.set(pomodoroLongBreakInterval, forKey: "pomodoro.longBreakInterval") }
-    }
-
-    var pomodoroSoundEnabled: Bool {
-        didSet { UserDefaults.standard.set(pomodoroSoundEnabled, forKey: "pomodoro.soundEnabled") }
-    }
-
-    var pomodoroNotificationEnabled: Bool {
-        didSet { UserDefaults.standard.set(pomodoroNotificationEnabled, forKey: "pomodoro.notificationEnabled") }
     }
 
     // MARK: - OpenClaw
@@ -88,6 +52,28 @@ final class AppSettings {
     static let claudeEnabledKey = "claudeEnabled"
     static let geminiEnabledKey = "geminiEnabled"
     static let hermesEnabledKey = "hermesEnabled"
+
+    /// The per-source monitoring toggle, read/written by source. Hermes is
+    /// not an `AISource` — it stays on the plain `hermesEnabled` property.
+    subscript(source: AISource) -> Bool {
+        get {
+            switch source {
+            case .claude: return claudeEnabled
+            case .gemini: return geminiEnabled
+            case .opencode: return opencodeEnabled
+            case .zcode: return zcodeEnabled
+            }
+        }
+        set {
+            switch source {
+            case .claude: claudeEnabled = newValue
+            case .gemini: geminiEnabled = newValue
+            case .opencode: opencodeEnabled = newValue
+            case .zcode: zcodeEnabled = newValue
+            }
+        }
+    }
+
     static let opencodeEnabledKey = "opencodeEnabled"
     static let zcodeEnabledKey = "zcodeEnabled"
     static let completionFlashEnabledKey = "completionFlashEnabled"
@@ -96,6 +82,8 @@ final class AppSettings {
     static let lockScreenAIPanelEnabledKey = "lockScreenAIPanelEnabled"
     static let waitingReminderEnabledKey = "waitingReminderEnabled"
     static let waitingReminderMinutesKey = "waitingReminderMinutes"
+    static let quotaAlertEnabledKey = "quotaAlertEnabled"
+    static let quotaAlertThresholdKey = "quotaAlertThreshold"
 
     var claudeEnabled: Bool {
         didSet { UserDefaults.standard.set(claudeEnabled, forKey: Self.claudeEnabledKey) }
@@ -121,6 +109,52 @@ final class AppSettings {
 
     var completionFlashEnabled: Bool {
         didSet { UserDefaults.standard.set(completionFlashEnabled, forKey: Self.completionFlashEnabledKey) }
+    }
+
+    // MARK: - Notification Center → toast
+
+    static let notificationToastEnabledKey = "notificationToastEnabled"
+    static let notificationToastAppsKey = "notificationToastApps"
+    static let defaultNotificationToastApps = ["com.apple.mail", "com.tinyspeck.slackmacgap", "com.tencent.xinWeChat"]
+
+    /// Default off (opt-in, like the other reminders): cards show other apps'
+    /// message text, so turning it on is the user's call.
+    var notificationToastEnabled: Bool {
+        didSet { UserDefaults.standard.set(notificationToastEnabled, forKey: Self.notificationToastEnabledKey) }
+    }
+
+    /// Bundle ids whose Notification Center messages become toast cards.
+    var notificationToastApps: [String] {
+        didSet { UserDefaults.standard.set(notificationToastApps, forKey: Self.notificationToastAppsKey) }
+    }
+
+    // MARK: - Reminder tones(需要你决定 / 出事了)
+
+    static let attentionToastEnabledKey = "attentionToastEnabled"
+    static let failureToastEnabledKey = "failureToastEnabled"
+
+    /// Amber/blue cards — AskUserQuestion, plan review, tool approvals.
+    /// Default on: this is what the old misfiring completion flash was
+    /// (accidentally) already telling the user, minus the lie.
+    var attentionToastEnabled: Bool {
+        didSet { UserDefaults.standard.set(attentionToastEnabled, forKey: Self.attentionToastEnabledKey) }
+    }
+
+    /// Red cards — agent error / API error / session lost. Default on:
+    /// "come rescue" is the one signal that must not be silent.
+    var failureToastEnabled: Bool {
+        didSet { UserDefaults.standard.set(failureToastEnabled, forKey: Self.failureToastEnabledKey) }
+    }
+
+    // MARK: - External app toast API (POST /v1/toast)
+
+    static let externalToastEnabledKey = "externalToastEnabled"
+
+    /// Whether local apps may push toast cards via `POST /v1/toast`. Default
+    /// on: the 0600 shared token is the admission gate, no system permission
+    /// prompt is involved, and the toast queue's own cap bounds a flood.
+    var externalToastEnabled: Bool {
+        didSet { UserDefaults.standard.set(externalToastEnabled, forKey: Self.externalToastEnabledKey) }
     }
 
     // MARK: - Event alerts (calendar due / bluetooth audio / charging)
@@ -172,9 +206,22 @@ final class AppSettings {
         didSet { UserDefaults.standard.set(waitingReminderMinutes, forKey: Self.waitingReminderMinutesKey) }
     }
 
+    /// Edge-bar cards when a quota window passes `quotaAlertThreshold` (and when
+    /// it recovers), held until acknowledged. Default off — alerts are opt-in,
+    /// like `waitingReminderEnabled`.
+    var quotaAlertEnabled: Bool {
+        didSet { UserDefaults.standard.set(quotaAlertEnabled, forKey: Self.quotaAlertEnabledKey) }
+    }
+
+    /// Percent used (50...100) that fires the alert.
+    var quotaAlertThreshold: Int {
+        didSet { UserDefaults.standard.set(quotaAlertThreshold, forKey: Self.quotaAlertThresholdKey) }
+    }
+
     // MARK: - Keep awake (合盖不休眠)
 
     static let keepAwakeLidDisplayOffKey = "keepAwake.lidDisplayOff"
+    static let keepAwakeIdleEnabledKey = "keepAwake.idleEnabled"
     static let keepAwakeRestoreOnQuitKey = "keepAwake.restoreOnQuit"
 
     /// 合盖时自动熄屏。`disablesleep=1` 会让整条睡眠路径被禁,合盖屏幕不灭会
@@ -189,6 +236,13 @@ final class AppSettings {
     /// 默认开。关掉的代价是要自己记得关 —— 换来的是退出时不再弹授权框。
     var keepAwakeRestoreOnQuit: Bool {
         didSet { UserDefaults.standard.set(keepAwakeRestoreOnQuit, forKey: Self.keepAwakeRestoreOnQuitKey) }
+    }
+
+    /// 空闲不休眠(租约版 A 开关):挂一份 `PreventUserIdleSystemSleep` 断言,
+    /// 零弹窗;断言随进程退出自动失效,启动时按此设置重建 —— 状态即「记住」。
+    /// 只挡开盖空闲睡,合盖照睡(那是 B 开关的事)。默认关。
+    var keepAwakeIdleEnabled: Bool {
+        didSet { UserDefaults.standard.set(keepAwakeIdleEnabled, forKey: Self.keepAwakeIdleEnabledKey) }
     }
 
     var currentLocale: Locale {
@@ -219,32 +273,11 @@ final class AppSettings {
 
         enabledTabs = tabs
 
-        if let data = UserDefaults.standard.data(forKey: "launcherApps"),
-           let apps = try? JSONDecoder().decode([AppItem].self, from: data) {
-            launcherApps = apps
-        } else {
-            launcherApps = Self.defaultApps
-        }
-
-        monitoredApps = UserDefaults.standard.stringArray(forKey: "monitoredApps") ?? []
         weatherCity = UserDefaults.standard.string(forKey: "weatherCity") ?? ""
 
         let storedLang = UserDefaults.standard.string(forKey: "language").flatMap { AppLanguage(rawValue: $0) }
         language = storedLang ?? .system
 
-        let workDefault: TimeInterval = 25 * 60
-        let shortDefault: TimeInterval = 5 * 60
-        let longDefault: TimeInterval = 15 * 60
-        pomodoroWorkDuration = UserDefaults.standard
-            .object(forKey: "pomodoro.workDuration") as? TimeInterval ?? workDefault
-        pomodoroShortBreakDuration = UserDefaults.standard
-            .object(forKey: "pomodoro.shortBreakDuration") as? TimeInterval ?? shortDefault
-        pomodoroLongBreakDuration = UserDefaults.standard
-            .object(forKey: "pomodoro.longBreakDuration") as? TimeInterval ?? longDefault
-        pomodoroLongBreakInterval = UserDefaults.standard.object(forKey: "pomodoro.longBreakInterval") as? Int ?? 4
-        pomodoroSoundEnabled = UserDefaults.standard.object(forKey: "pomodoro.soundEnabled") as? Bool ?? true
-        pomodoroNotificationEnabled = UserDefaults.standard
-            .object(forKey: "pomodoro.notificationEnabled") as? Bool ?? true
         openClawEnabled = UserDefaults.standard
             .object(forKey: Self.openClawEnabledKey) as? Bool ?? true
         claudeEnabled = UserDefaults.standard
@@ -259,6 +292,16 @@ final class AppSettings {
             .object(forKey: Self.hermesEnabledKey) as? Bool ?? true
         completionFlashEnabled = UserDefaults.standard
             .object(forKey: Self.completionFlashEnabledKey) as? Bool ?? true
+        notificationToastEnabled = UserDefaults.standard
+            .object(forKey: Self.notificationToastEnabledKey) as? Bool ?? false
+        attentionToastEnabled = UserDefaults.standard
+            .object(forKey: Self.attentionToastEnabledKey) as? Bool ?? true
+        failureToastEnabled = UserDefaults.standard
+            .object(forKey: Self.failureToastEnabledKey) as? Bool ?? true
+        externalToastEnabled = UserDefaults.standard
+            .object(forKey: Self.externalToastEnabledKey) as? Bool ?? true
+        notificationToastApps = UserDefaults.standard
+            .stringArray(forKey: Self.notificationToastAppsKey) ?? Self.defaultNotificationToastApps
         calendarDueFlashEnabled = UserDefaults.standard
             .object(forKey: Self.calendarDueFlashEnabledKey) as? Bool ?? true
         calendarDueLeadMinutes = UserDefaults.standard
@@ -277,20 +320,15 @@ final class AppSettings {
             .object(forKey: Self.waitingReminderEnabledKey) as? Bool ?? false
         waitingReminderMinutes = UserDefaults.standard
             .object(forKey: Self.waitingReminderMinutesKey) as? Int ?? 5
+        quotaAlertEnabled = UserDefaults.standard
+            .object(forKey: Self.quotaAlertEnabledKey) as? Bool ?? false
+        quotaAlertThreshold = UserDefaults.standard
+            .object(forKey: Self.quotaAlertThresholdKey) as? Int ?? 80
         keepAwakeLidDisplayOff = UserDefaults.standard
             .object(forKey: Self.keepAwakeLidDisplayOffKey) as? Bool ?? true
         keepAwakeRestoreOnQuit = UserDefaults.standard
             .object(forKey: Self.keepAwakeRestoreOnQuitKey) as? Bool ?? true
+        keepAwakeIdleEnabled = UserDefaults.standard
+            .object(forKey: Self.keepAwakeIdleEnabledKey) as? Bool ?? false
     }
-
-    private static let defaultApps: [AppItem] = [
-        AppItem(id: "safari", name: "Safari", bundleIdentifier: "com.apple.Safari"),
-        AppItem(id: "xcode", name: "Xcode", bundleIdentifier: "com.apple.dt.Xcode"),
-        AppItem(id: "terminal", name: "终端", bundleIdentifier: "com.apple.Terminal"),
-        AppItem(id: "finder", name: "访达", bundleIdentifier: "com.apple.finder"),
-        AppItem(id: "vscode", name: "VS Code", bundleIdentifier: "com.microsoft.VSCode"),
-        AppItem(id: "music", name: "音乐", bundleIdentifier: "com.apple.Music"),
-        AppItem(id: "calendar", name: "日历", bundleIdentifier: "com.apple.iCal"),
-        AppItem(id: "settings", name: "系统设置", bundleIdentifier: "com.apple.SystemSettings"),
-    ]
 }

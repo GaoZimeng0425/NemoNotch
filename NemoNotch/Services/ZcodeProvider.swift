@@ -187,22 +187,19 @@ final class ZcodeProvider: AIProvider {
         }
     }
 
-    private func cleanupStaleSessions() {
-        let now = Date()
+    /// Stale sweep. `now` is injectable so tests can age sessions without
+    /// sleeping; the cleanup timer runs it with the current time.
+    func cleanupStaleSessions(now: Date = Date()) {
         let demoteCutoff = now.addingTimeInterval(-Self.silentDemoteThreshold)
         let removeCutoff = now.addingTimeInterval(-Self.removeStaleThreshold)
 
         for session in store.sessions(for: .zcode) where session.lastEventTime < demoteCutoff {
-            // Demote ANY active phase, not just .waitingForInput. zcode has no
-            // SessionEnd event, and a manually-aborted or Stop-missed session is
-            // left in .processing with no signal to clear it — without this, the
-            // notch badge would spin for up to 30 min (removeStaleThreshold).
-            if case .idle = session.phase {
-                continue
-            }
-            if case .ended = session.phase {
-                continue
-            }
+            // Exemptions (open tool calls, waiting approvals) live in
+            // `StaleDemotion` — the shared false-positive guard.
+            guard StaleDemotion.shouldDemote(
+                phase: session.phase,
+                isPreToolUse: session.isPreToolUse
+            ) else { continue }
             store.mutate(session.id) { s in
                 s.phase = s.phase.transition(to: .idle)
                 s.currentTool = nil

@@ -14,13 +14,16 @@ extension UsageQuotaService {
     /// the macOS "wants to use confidential information" dialog. Instead the
     /// lookup returns `errSecInteractionNotAllowed` (→ nil) and we fall back to
     /// the on-disk credential file.
-    func keychainBlob(service: String) -> (data: Data?, status: OSStatus) {
+    func keychainBlob(service: String, account: String? = nil) -> (data: Data?, status: OSStatus) {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne,
         ]
+        if let account {
+            query[kSecAttrAccount as String] = account
+        }
         applyNoUI(to: &query)
         // Belt-and-suspenders for the legacy login keychain: the per-query no-UI
         // flags above do NOT suppress its ACL confirmation dialog on a data read,
@@ -45,13 +48,16 @@ extension UsageQuotaService {
     /// (never `kSecReturnData` — asking for the secret can itself surface the
     /// legacy prompt) so we can tell "exists but unauthorized" from "absent"
     /// without ever prompting.
-    func keychainProbe(service: String) -> KeychainProbe {
+    func keychainProbe(service: String, account: String? = nil) -> KeychainProbe {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecReturnAttributes as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne,
         ]
+        if let account {
+            query[kSecAttrAccount as String] = account
+        }
         applyNoUI(to: &query)
         var result: AnyObject?
         switch SecItemCopyMatching(query as CFDictionary, &result) {
@@ -66,9 +72,9 @@ extension UsageQuotaService {
     /// the macOS consent dialog. On success the quota is refreshed (subsequent
     /// non-interactive reads then succeed silently); on denial nothing changes.
     func authorize(_ provider: QuotaProvider) async {
-        guard provider != .gemini else {
+        guard provider != .gemini, provider != .claude else {
             LogService.warn(
-                "Quota authorize ignored: Gemini uses file-based OAuth, not Keychain",
+                "Quota authorize ignored: \(provider.rawValue) has no Keychain credential path",
                 category: "UsageQuotaService"
             )
             return
@@ -77,7 +83,10 @@ extension UsageQuotaService {
         LogService.info("Quota authorize requested: \(provider.rawValue)", category: "UsageQuotaService")
         // SecItemCopyMatching blocks while the dialog is up — run it off the main
         // actor so the UI doesn't freeze.
-        let granted = await Task.detached { Self.interactiveKeychainRead(service: service) != nil }.value
+        let account = provider == .zcode ? ZcodeCredentials.keyringAccount() : nil
+        let granted = await Task.detached {
+            Self.interactiveKeychainRead(service: service, account: account) != nil
+        }.value
         if granted {
             LogService.info("Quota authorize granted: \(provider.rawValue)", category: "UsageQuotaService")
             setKeychainGranted(true, provider)
@@ -127,22 +136,28 @@ extension UsageQuotaService {
 
     func keychainService(for provider: QuotaProvider) -> String {
         switch provider {
-        case .claude: claudeKeychainService
+        case .zcode:
+            // The zcode CLI's own credential-encryption key (enc:v2:os format);
+            // account is the SHA256 hex of the credentials file path.
+            "ZCode Credential Encryption"
+        case .claude: "" // Claude quota reads the claude-hud snapshot, never Keychain
         case .codex: codexKeychainService
         case .gemini: "" // Gemini uses file-based OAuth, not Keychain
-        case .zcode: "" // zcode credentials are locally encrypted, never Keychain
         }
     }
 
     /// Interactive read — deliberately omits `applyNoUI`, so macOS shows the
     /// consent dialog when access hasn't been granted. Used only from `authorize`.
-    private nonisolated static func interactiveKeychainRead(service: String) -> Data? {
-        let query: [String: Any] = [
+    private nonisolated static func interactiveKeychainRead(service: String, account: String? = nil) -> Data? {
+        var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne,
         ]
+        if let account {
+            query[kSecAttrAccount as String] = account
+        }
         var result: AnyObject?
         guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess else { return nil }
         return result as? Data

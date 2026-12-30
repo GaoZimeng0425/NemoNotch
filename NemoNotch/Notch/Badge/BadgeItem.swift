@@ -9,33 +9,27 @@ enum NotchGlow: Equatable {
 }
 
 enum BadgeItem: Identifiable, Equatable {
-    case notification(bundleID: String, count: Int)
     case media
     case ai(source: AISource, status: ClaudeStatus, tool: String?, waitingApproval: Bool, sessionID: String)
     case agents(agentID: String, state: AgentMonitorState, emoji: String)
     case calendar
-    case pomodoro(phase: PomodoroPhase)
 
     var id: String {
         switch self {
-        case let .notification(bundleID, _): "notification:\(bundleID)"
         case .media: "media"
         case let .ai(source, status, tool, waitingApproval, sessionID):
             "ai:\(sessionID):\(source.rawValue):\(status):\(tool ?? "nil"):\(waitingApproval)"
         case let .agents(agentID, state, emoji): "agents:\(agentID):\(state.rawValue):\(emoji)"
         case .calendar: "calendar"
-        case let .pomodoro(phase): "pomodoro:\(phase.rawValue)"
         }
     }
 
     var tab: Tab {
         switch self {
-        case .notification: .overview
         case .media: .overview
         case .ai: .claude
         case .agents: .claude
         case .calendar: .overview
-        case .pomodoro: .pomodoro
         }
     }
 
@@ -44,10 +38,6 @@ enum BadgeItem: Identifiable, Equatable {
         switch self {
         case let .ai(_, _, _, waitingApproval, _) where waitingApproval:
             return 0
-        case .notification:
-            return 1
-        case .pomodoro:
-            return 2
         case .agents:
             return 3
         case .ai:
@@ -65,14 +55,14 @@ enum BadgeItem: Identifiable, Equatable {
     /// only repeat them (and with no AI badge, the expanded glow follows only
     /// agents). On every screen alike, though the bar docks on one: one
     /// component, one behavior. Switch the bar off and they come back.
+    /// Disabled sources have no sessions in the store at all (the service-
+    /// layer gate clears them) — no per-source filtering here anymore.
     static func sessionItems(
         _ sessions: [AISessionState],
-        edgeBarShown: Bool,
-        isEnabled: (AISource) -> Bool
+        edgeBarShown: Bool
     ) -> [BadgeItem] {
         guard !edgeBarShown else { return [] }
         return sessions.compactMap { session in
-            guard isEnabled(session.source) else { return nil }
             if session.phase.isWaitingForApproval {
                 return .ai(
                     source: session.source,
@@ -94,8 +84,8 @@ enum BadgeItem: Identifiable, Equatable {
     }
 
     /// Decides the expanded-notch glow from the currently active badge set.
-    /// Approval wins over running work; media / calendar / notification /
-    /// pomodoro never glow. Pure function — input is the already
+    /// Approval wins over running work; media / calendar / notification
+    /// never glow. Pure function — input is the already
     /// provider-filtered `activeBadgeItems`.
     static func glow(for items: [BadgeItem]) -> NotchGlow {
         var hasRunning = false

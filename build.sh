@@ -35,6 +35,11 @@ VERSION="${VERSION:-0.0.0}"
 BUILD_NUMBER="$(git rev-list --count HEAD 2>/dev/null || echo 1)"
 echo "==> Version: $VERSION (build $BUILD_NUMBER)"
 
+# ── 本机签名:统一的苹果开发证书,规则在 .kit/sign.sh ──
+# 编译前先查证书:没有有效的就停,不退回临时签名(身份一变,系统授权全丢)。
+# 临时改用 ad-hoc:KIT_SIGN_IDENTITY=- ./build.sh
+sh .kit/sign.sh check "$APP_NAME"
+
 # Clean previous build
 rm -rf "$BUILD_DIR"
 mkdir -p "$BUILD_DIR"
@@ -62,8 +67,8 @@ xcodebuild -exportArchive \
   -exportPath "$BUILD_DIR/export" \
   -exportOptionsPlist ExportOptions.plist
 
-echo "==> Ad-hoc signing..."
-codesign --force --deep --sign - "$BUILD_DIR/export/$APP_NAME.app"
+echo "==> Signing..."
+sh .kit/sign.sh sign "$BUILD_DIR/export/$APP_NAME.app"
 
 echo "==> Creating DMG..."
 DMG_STAGING="$BUILD_DIR/dmg_staging"
@@ -84,19 +89,5 @@ ls -lh "$BUILD_DIR/$DMG_NAME.dmg"
 # into /Applications and open it so you can try the new build immediately.
 # ----------------------------------------------------------------------------
 APP_BUNDLE="$BUILD_DIR/export/$APP_NAME.app"
-INSTALL_PATH="/Applications/$APP_NAME.app"
-
-echo "==> Closing running $APP_NAME..."
-# Graceful quit first, then force-kill any survivors. Ignore errors so a
-# not-yet-running app doesn't abort the script.
-osascript -e "tell application \"$APP_NAME\" to quit" 2>/dev/null || true
-sleep 1
-pkill -x "$APP_NAME" 2>/dev/null || true
-
-echo "==> Installing to $INSTALL_PATH..."
-rm -rf "$INSTALL_PATH"
-cp -R "$APP_BUNDLE" "$INSTALL_PATH"
-
-echo "==> Launching $APP_NAME..."
-open "$INSTALL_PATH"
+sh .kit/install-app.sh "$APP_BUNDLE"
 echo "==> All done. $APP_NAME is running from /Applications."

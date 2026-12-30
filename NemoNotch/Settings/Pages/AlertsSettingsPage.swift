@@ -14,6 +14,40 @@ struct AlertsSettingsPage: View {
                     set: { appSettings.completionFlashEnabled = $0 }
                 ))
                 .toggleStyle(.switch)
+                Text("settings.completion_flash.hint")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section("settings.attention_toast.header") {
+                Toggle("settings.attention_toast.enabled", isOn: Binding(
+                    get: { appSettings.attentionToastEnabled },
+                    set: { appSettings.attentionToastEnabled = $0 }
+                ))
+                .toggleStyle(.switch)
+                Text("settings.attention_toast.hint")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section("settings.failure_toast.header") {
+                Toggle("settings.failure_toast.enabled", isOn: Binding(
+                    get: { appSettings.failureToastEnabled },
+                    set: { appSettings.failureToastEnabled = $0 }
+                ))
+                .toggleStyle(.switch)
+            }
+
+            Section("settings.external_toast.header") {
+                Toggle("settings.external_toast.enabled", isOn: Binding(
+                    get: { appSettings.externalToastEnabled },
+                    set: { appSettings.externalToastEnabled = $0 }
+                ))
+                .toggleStyle(.switch)
+                Text("settings.external_toast.hint")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                ExternalToastGuideSection()
             }
 
             Section("settings.event_alerts.header") {
@@ -66,8 +100,39 @@ struct AlertsSettingsPage: View {
                     Text("settings.waiting_reminder.10min").tag(10)
                     Text("settings.waiting_reminder.20min").tag(20)
                 }
-                if notificationMonitor.status != .authorized {
-                    Text("settings.waiting_reminder.no_permission")
+                // The grant button lived on the removed Pomodoro page; the
+                // reminder is now its only user. Shown only once the user
+                // turns the reminder on — never asked for unprompted.
+                if appSettings.waitingReminderEnabled, notificationMonitor.status != .authorized {
+                    PermissionCard(
+                        icon: "bell.badge",
+                        titleKey: "permission.notification.title",
+                        detailKey: "permission.notification.detail",
+                        status: notificationMonitor.status == .denied ? .denied : .notDetermined,
+                        primary: .programmatic { Task { await notificationMonitor.request() } },
+                        openSettings: { notificationMonitor.openSystemSettings() },
+                        style: .adaptive
+                    )
+                    .padding(.vertical, 4)
+                }
+            }
+
+            Section("settings.quota_alert.header") {
+                Toggle("settings.quota_alert.enabled", isOn: Binding(
+                    get: { appSettings.quotaAlertEnabled },
+                    set: { appSettings.quotaAlertEnabled = $0 }
+                ))
+                .toggleStyle(.switch)
+                Picker("settings.quota_alert.threshold", selection: Binding(
+                    get: { appSettings.quotaAlertThreshold },
+                    set: { appSettings.quotaAlertThreshold = $0 }
+                )) {
+                    ForEach([50, 60, 70, 80, 90, 100], id: \.self) { percent in
+                        Text(verbatim: "\(percent)%").tag(percent)
+                    }
+                }
+                if !appSettings.aiStatusFabEnabled {
+                    Text("settings.quota_alert.needs_bar")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }

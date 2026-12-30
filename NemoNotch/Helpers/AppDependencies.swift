@@ -7,7 +7,7 @@ import SwiftUI
 /// table of contents instead of 25 optional fields + `if let` chains. The
 /// members are grouped by domain with the cross-group dependencies called
 /// out where they exist (e.g. `completionFlash` consumes the AI store and
-/// agent registry; the pomodoro stack feeds it completed sessions).
+/// agent registry).
 ///
 /// `build()` is a verbatim, order-preserving move of the construction block
 /// that used to live inline in `AppDelegate.applicationDidFinishLaunching` —
@@ -21,7 +21,6 @@ struct AppDependencies {
     let media: MediaService
     let calendar: CalendarService
     let aiMonitor: AICLIMonitorService
-    let launcher: LauncherService
 
     // MARK: Agents (registered into `registry`)
 
@@ -31,17 +30,21 @@ struct AppDependencies {
 
     // MARK: Interface data sources
 
-    let notification: NotificationService
     let weather: WeatherService
     let usageQuota: UsageQuotaService
     let hud: HUDService
-    let system: SystemService
     let notificationPermission: NotificationPermissionMonitor
 
     // MARK: AI-derived events (cross-domain: consumes `aiMonitor.store` + `registry`)
 
     let completionFlash: CompletionFlashService
+    let notificationToast: NotificationToastService
+    /// External-app toasts (`POST /v1/toast`): gate + validation + assembly,
+    /// then `completionFlash.showExternalToast`. The only landing point for
+    /// foreign card data — no translation happens here by design.
+    let externalCard: ExternalCardService
     let edgeBar: EdgeBarController
+    let quotaAlerts: QuotaAlertMonitor
     let chatBubble: ChatBubbleController
     let lockScreenMonitor: LockScreenMonitor
     let lockScreenAIPanel: LockScreenAIPanelController?
@@ -55,13 +58,6 @@ struct AppDependencies {
 
     let keepAwake: KeepAwakeService
 
-    // MARK: Pomodoro (cross-domain: feeds `completionFlash`)
-
-    let tasks: TaskStore
-    let history: PomodoroHistoryStore
-    let pomodoro: PomodoroTimerService
-    let quickStart: QuickStartWindowController
-
     // MARK: Overlay windows
 
     let completionFlashWindow: CompletionFlashWindowController?
@@ -74,9 +70,11 @@ struct AppDependencies {
         let calendar = CalendarService()
         let aiMonitor = AICLIMonitorService()
         aiMonitor.startSessionDiscovery()
-        let launcher = LauncherService(settings: settings)
 
-        if !UITestMode.isActive {
+        // Only the user's real app listens: on ready the server installs
+        // every CLI's hooks and rewrites the shared sender scripts — a test
+        // host doing that redirected all CLIs to its own soon-dead port.
+        if UITestMode.ownsSharedHookConfig {
             aiMonitor.startServer()
         }
 
@@ -86,7 +84,10 @@ struct AppDependencies {
         }
 
         let hermes = HermesService()
-        if !UITestMode.isActive {
+        // The user-intent toggle gates the launch path too: with the hook
+        // still on disk (manual reinstall / failed uninstall) `connect()`'s
+        // isInstalled guard would resurrect monitoring past the router gate.
+        if !UITestMode.isActive, settings.hermesEnabled {
             hermes.connect()
         }
         aiMonitor.hermesService = hermes
@@ -95,14 +96,16 @@ struct AppDependencies {
         registry.register(openClaw)
         registry.register(hermes)
 
-        let notification = NotificationService(monitoredApps: settings.monitoredApps)
-
         let weather = WeatherService()
         if !UITestMode.isActive, !settings.weatherCity.isEmpty {
             weather.updateCity(settings.weatherCity)
         }
 
         let usageQuota = UsageQuotaService()
+        // 用量阈值提醒:监控器自带轮询定时器,与 usageQuota 的视图生命周期
+        // (setActive)解耦;start() 自带 UI 测试/单测宿主守卫,无条件调用安全。
+        let quotaAlerts = QuotaAlertMonitor(usageQuota: usageQuota, appSettings: settings)
+        quotaAlerts.start()
 
         let hud = HUDService(settings: settings)
 
@@ -117,6 +120,22 @@ struct AppDependencies {
             registry: registry,
             settings: settings
         )
+        // Toggle-off clears sessions silently: the service must drop them from
+        // the detector's memory before they leave the store.
+        aiMonitor.completionFlash = completionFlash
+        // 通知中心 → toast:只读 usernoted 的私有库。UI 测试与单测宿主不读
+        // (截图运行不该冒出真实消息,宿主也没有完全磁盘访问权限)。
+        let notificationToast = NotificationToastService(settings: settings, flash: completionFlash)
+        if !UITestMode.isActive, !UITestMode.isTestHost {
+            notificationToast.start()
+        }
+
+        let externalCard = ExternalCardService(
+            settings: settings,
+            present: { completionFlash.showExternalToast($0) },
+            close: { completionFlash.closeExternalToast(key: $0) }
+        )
+        aiMonitor.hookServer.onExternalToast = { externalCard.handle(body: $0) }
 
         // 事件提醒:蓝牙音频设备连接/断开走刘海就地展开胶囊(BluetoothService
         // 自持瞬时状态,NotchView 渲染);日历到期走 CompletionFlashService 的
@@ -137,30 +156,13 @@ struct AppDependencies {
             calendarDue.start()
         }
 
-        let system = SystemService()
-
-        let tasks = TaskStore(fileURL: UITestMode.isActive ? UITestSeeder.tasksURL : TaskStore.defaultURL)
-        let history = PomodoroHistoryStore(fileURL: UITestMode.isActive ? UITestSeeder.historyURL : PomodoroHistoryStore
-            .defaultURL)
         let notificationPermission = NotificationPermissionMonitor()
-        let pomodoro = PomodoroTimerService(
-            taskStore: tasks,
-            historyStore: history,
-            appSettings: settings,
-            permissionMonitor: notificationPermission,
-            completionFlash: completionFlash
-        )
-        let quickStart = QuickStartWindowController(
-            timerService: pomodoro,
-            taskStore: tasks,
-            appSettings: settings,
-            notificationMonitor: notificationPermission
-        )
         let chatBubble = ChatBubbleController(store: aiMonitor.store, aiMonitor: aiMonitor)
         let edgeBar = EdgeBarController(
             store: aiMonitor.store,
             appSettings: settings,
             usageQuota: usageQuota,
+            alerts: quotaAlerts,
             aiMonitor: aiMonitor,
             chatBubble: chatBubble
         )
@@ -202,28 +204,24 @@ struct AppDependencies {
             media: media,
             calendar: calendar,
             aiMonitor: aiMonitor,
-            launcher: launcher,
             openClaw: openClaw,
             hermes: hermes,
             registry: registry,
-            notification: notification,
             weather: weather,
             usageQuota: usageQuota,
             hud: hud,
-            system: system,
             notificationPermission: notificationPermission,
             completionFlash: completionFlash,
+            notificationToast: notificationToast,
+            externalCard: externalCard,
             edgeBar: edgeBar,
+            quotaAlerts: quotaAlerts,
             chatBubble: chatBubble,
             lockScreenMonitor: lockMonitor,
             lockScreenAIPanel: lockScreenAIPanel,
             bluetooth: bluetooth,
             calendarDue: calendarDue,
             keepAwake: keepAwake,
-            tasks: tasks,
-            history: history,
-            pomodoro: pomodoro,
-            quickStart: quickStart,
             completionFlashWindow: completionFlashWindow
         )
     }
@@ -246,18 +244,11 @@ struct AppDependencies {
                     .environment(openClaw)
                     .environment(registry)
                     .environment(hermes)
-                    .environment(launcher)
-                    .environment(notification)
                     .environment(weather)
                     .environment(hud)
                     .environment(completionFlash)
                     .environment(bluetooth)
-                    .environment(system)
-                    .environment(tasks)
-                    .environment(history)
-                    .environment(pomodoro)
                     .environment(notificationPermission)
-                    .environment(\.quickStartController, quickStart)
             )
         }
     }

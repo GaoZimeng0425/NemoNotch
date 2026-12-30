@@ -13,14 +13,17 @@ struct EdgeBarView: View {
     var body: some View {
         ZStack(alignment: bar.side.topAlignment) {
             Group {
-                // A new form appears where it is (the window moved with it);
-                // the old one goes at once rather than ghost at its old spot.
+                // The form changes only under a drag, which moves the window
+                // in the same frame: swap at once. (The drag's no-animation
+                // transaction is what makes it instant — the opened bar used
+                // to ride along because closing it, outside any transaction,
+                // let the Group's `isOpen` animation hold its removal.)
                 if bar.isFloating {
                     EdgeBarFloatingBody()
-                        .transition(.asymmetric(insertion: .opacity.animation(EdgeBarMotion.form), removal: .identity))
+                        .transition(.identity)
                 } else {
                     barLayer
-                        .transition(.asymmetric(insertion: .opacity.animation(EdgeBarMotion.form), removal: .identity))
+                        .transition(.identity)
                 }
             }
             .padding(.top, bar.barTop)
@@ -96,13 +99,17 @@ struct EdgeBarBodyItems: View {
             // Only while open (its minute tick never runs on the closed bar);
             // comes and goes with the names, follows the list's length.
             if bar.isOpen, !bar.usageLines.isEmpty {
-                EdgeBarUsageBlock(lines: bar.usageLines, width: bar.openWidth, side: bar.side)
-                    .padding(.top, EdgeBarUsage.top(rows: bar.content.rows.count))
-                    .animation(EdgeBarMotion.length, value: bar.content.rows.count)
-                    .transition(.asymmetric(
-                        insertion: .opacity.animation(EdgeBarMotion.namesIn),
-                        removal: .opacity.animation(EdgeBarMotion.namesOut)
-                    ))
+                EdgeBarUsageBlock(
+                    lines: bar.usageLines, width: bar.openWidth, side: bar.side,
+                    hovered: bar.hoveredRow.flatMap(EdgeBarUsage.provider(ofCardID:)),
+                    selected: bar.selectedRow.flatMap(EdgeBarUsage.provider(ofCardID:))
+                )
+                .padding(.top, EdgeBarUsage.top(rows: bar.content.rows.count))
+                .animation(EdgeBarMotion.length, value: bar.content.rows.count)
+                .transition(.asymmetric(
+                    insertion: .opacity.animation(EdgeBarMotion.namesIn),
+                    removal: .opacity.animation(EdgeBarMotion.namesOut)
+                ))
             }
         }
     }
@@ -292,7 +299,7 @@ struct EdgeBarColumn: View {
                     .frame(width: EdgeBarMetrics.barWidth)
                     .background(alignment: bar.side.alignment) { ground(row.id) }
                     .overlay(alignment: bar.side.alignment) {
-                        EdgeBarRowLabel(row: row, isOpen: bar.isOpen, side: bar.side)
+                        EdgeBarRowLabel(row: row, isOpen: bar.isOpen, side: bar.side, openWidth: bar.openWidth)
                     }
                     .transition(.opacity.combined(with: .scale(scale: 0.6, anchor: bar.side.unitPoint)))
             }
@@ -364,21 +371,29 @@ struct EdgeBarColumn: View {
     }
 }
 
-/// A row's name and status line, beside its ring (on the open side; text
-/// hugs the ring). Comes in from under the ring (`nameTravel`) just after
+/// A row's name and status line, beside its ring on the open side. Text is
+/// always left-aligned: on the left side it hugs the ring; on the right side
+/// the column spans the open body (`namesColumnWidth`) so every row starts on
+/// the same line instead of ragged against the ring. Comes in from under the
+/// ring (`nameTravel`) just after
 /// the body starts to open, leaves before it starts to close — so no name
 /// is ever drawn past the body's edge.
 struct EdgeBarRowLabel: View {
     let row: EdgeBarRow
     let isOpen: Bool
     let side: EdgeBarSide
+    let openWidth: CGFloat
+
+    private var columnWidth: CGFloat {
+        side == .left ? EdgeBarMetrics.nameMaxWidth : EdgeBarMetrics.namesColumnWidth(openWidth: openWidth)
+    }
 
     private var lead: CGFloat {
         EdgeBarMetrics.barWidth - EdgeBarMetrics.ringLead + EdgeBarMetrics.nameGap
     }
 
     var body: some View {
-        VStack(alignment: side.horizontal, spacing: 1) {
+        VStack(alignment: .leading, spacing: 1) {
             Text(verbatim: row.name)
                 .font(Font(EdgeBarModel.nameFont))
                 .foregroundStyle(row.phase.isEngaged ? EdgeBarPalette.textPrimary : EdgeBarPalette.textSecondary)
@@ -389,7 +404,8 @@ struct EdgeBarRowLabel: View {
                 TimelineView(.everyMinute) { context in
                     Text(verbatim: EdgeBarPalette.statusLine(
                         row.phase,
-                        waited: context.date.timeIntervalSince(row.since)
+                        waited: context.date.timeIntervalSince(row.since),
+                        context: row.context
                     ))
                     .font(Font(EdgeBarModel.statusFont))
                     .foregroundStyle(row.phase.isWaitingForApproval ? EdgeBarPalette.amber : EdgeBarPalette
@@ -400,7 +416,7 @@ struct EdgeBarRowLabel: View {
                 .transition(.opacity)
             }
         }
-        .frame(width: EdgeBarMetrics.nameMaxWidth, height: EdgeBarMetrics.labelHeight, alignment: side.topAlignment)
+        .frame(width: columnWidth, height: EdgeBarMetrics.labelHeight, alignment: .topLeading)
         .offset(x: side.sign * (lead - (isOpen ? 0 : EdgeBarMetrics.nameTravel)))
         .opacity(isOpen ? 1 : 0)
         .animation(isOpen ? EdgeBarMotion.namesIn : EdgeBarMotion.namesOut, value: isOpen)

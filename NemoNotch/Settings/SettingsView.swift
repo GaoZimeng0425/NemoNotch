@@ -25,7 +25,7 @@ enum SettingsNavGroup: String, CaseIterable, Identifiable {
 /// persist via `@AppStorage` so reopening the window returns to the last
 /// visited page.
 enum SettingsPage: String, CaseIterable, Identifiable {
-    case general, alerts, aiAgents, appList, notifications, hotkeys, pomodoro, keepAwake, about
+    case general, alerts, aiAgents, notifications, hotkeys, keepAwake, about
 
     var id: String {
         rawValue
@@ -37,8 +37,8 @@ enum SettingsPage: String, CaseIterable, Identifiable {
     var navGroup: SettingsNavGroup? {
         switch self {
         case .general, .alerts: .general
-        case .aiAgents, .hotkeys, .pomodoro: .aiWorkspace
-        case .appList, .notifications, .keepAwake: .system
+        case .aiAgents, .hotkeys: .aiWorkspace
+        case .notifications, .keepAwake: .system
         case .about: nil
         }
     }
@@ -48,10 +48,8 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .general: "settings.nav.general"
         case .alerts: "settings.nav.alerts"
         case .aiAgents: "settings.nav.ai"
-        case .appList: "settings.nav.apps"
         case .notifications: "settings.nav.notifications"
         case .hotkeys: "settings.nav.hotkeys"
-        case .pomodoro: "settings.nav.pomodoro"
         case .keepAwake: "settings.nav.awake"
         case .about: "settings.nav.about"
         }
@@ -62,10 +60,8 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .general: "gearshape"
         case .alerts: "bell.badge"
         case .aiAgents: "sparkles"
-        case .appList: "square.grid.2x2"
         case .notifications: "bell"
         case .hotkeys: "keyboard"
-        case .pomodoro: "timer"
         case .keepAwake: "moon.zzz"
         case .about: "info.circle"
         }
@@ -77,10 +73,8 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .general: Color(red: 0.62, green: 0.62, blue: 0.66)
         case .alerts: Color(red: 0.98, green: 0.62, blue: 0.09)
         case .aiAgents: Color(red: 0.60, green: 0.45, blue: 0.95)
-        case .appList: Color(red: 0.25, green: 0.75, blue: 0.45)
         case .notifications: Color(red: 0.94, green: 0.30, blue: 0.30)
         case .hotkeys: Color(red: 0.45, green: 0.45, blue: 0.50)
-        case .pomodoro: Color(red: 0.95, green: 0.42, blue: 0.25)
         case .keepAwake: Color(red: 0.30, green: 0.40, blue: 0.85)
         case .about: Color(red: 0.20, green: 0.55, blue: 0.95)
         }
@@ -91,24 +85,22 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .general: Color(red: 0.42, green: 0.42, blue: 0.47)
         case .alerts: Color(red: 0.92, green: 0.42, blue: 0.10)
         case .aiAgents: Color(red: 0.35, green: 0.30, blue: 0.90)
-        case .appList: Color(red: 0.10, green: 0.58, blue: 0.32)
         case .notifications: Color(red: 0.80, green: 0.15, blue: 0.20)
         case .hotkeys: Color(red: 0.25, green: 0.25, blue: 0.30)
-        case .pomodoro: Color(red: 0.85, green: 0.20, blue: 0.15)
         case .keepAwake: Color(red: 0.15, green: 0.22, blue: 0.60)
         case .about: Color(red: 0.05, green: 0.35, blue: 0.80)
         }
     }
 }
 
-/// 设置窗外壳(Atoll 同构):标准 `NavigationSplitView` 双栏 + 侧栏顶搜索条
-/// + 整窗玻璃背景。不手装 NSToolbar;侧栏开关是详情栏的一个 SwiftUI
+/// 设置窗外壳:标准 `NavigationSplitView` 双栏 + 系统原生侧栏搜索框
+/// (`.searchable(placement: .sidebar)`,同 macOS 系统设置;手搓搜索条的
+/// 上下间距各算各的,曾出现「上空下挤」)+ 整窗玻璃背景。不手装 NSToolbar;侧栏开关是详情栏的一个 SwiftUI
 /// `ToolbarItem`(为什么不用自带的,见 `sidebarToggle`)。各页内容在
 /// `Pages/` 下,共享视觉组件在 `SettingsComponents.swift`,搜索索引/过滤在
 /// `SettingsSearchIndex.swift`。
 struct SettingsView: View {
     @Environment(AppSettings.self) var appSettings
-    @Environment(NotificationService.self) var notificationService
 
     @AppStorage("settings.selectedPage") private var selectedPageRaw = SettingsPage.general.rawValue
 
@@ -137,16 +129,6 @@ struct SettingsView: View {
             SettingsSearchModel.shared.query = ""
         }
         .environment(\.locale, appSettings.currentLocale)
-        .task {
-            // The AX grant happens in System Settings, outside this process.
-            // Poll while Settings is open so the permission card clears itself
-            // the moment the user finishes the drag-and-toggle. Scoped to the
-            // window's lifetime — no timer lingers once Settings closes.
-            while !Task.isCancelled {
-                notificationService.refreshAXTrust()
-                try? await Task.sleep(for: .seconds(1.5))
-            }
-        }
     }
 
     /// macOS 26 玻璃:整窗一块圆角玻璃垫底,侧栏与详情都画在它上面。
@@ -159,25 +141,24 @@ struct SettingsView: View {
     // MARK: - 侧栏
 
     private var sidebarColumn: some View {
-        VStack(spacing: 0) {
-            SettingsSidebarSearchBar(
+        pageList
+            .searchable(
                 text: Binding(
                     get: { SettingsSearchModel.shared.query },
                     set: { SettingsSearchModel.shared.query = $0 }
                 ),
-                onSubmit: {
-                    // 回车 → 跳首个命中页(过滤器保留,可继续点其他命中行)。
-                    if let first = matchedPages?.first {
-                        selectedPageRaw = first.rawValue
-                    }
-                }
+                placement: .sidebar,
+                prompt: Text("settings.search.placeholder")
             )
-            Divider()
-            pageList
-        }
-        // 自带开关要在侧栏列上摘(挂在 split view 上不生效),换成 `sidebarToggle`。
-        .toolbar(removing: .sidebarToggle)
-        .navigationSplitViewColumnWidth(min: 200, ideal: 210, max: 240)
+            .onSubmit(of: .search) {
+                // 回车 → 跳首个命中页(过滤器保留,可继续点其他命中行)。
+                if let first = matchedPages?.first {
+                    selectedPageRaw = first.rawValue
+                }
+            }
+            // 自带开关要在侧栏列上摘(挂在 split view 上不生效),换成 `sidebarToggle`。
+            .toolbar(removing: .sidebarToggle)
+            .navigationSplitViewColumnWidth(min: 200, ideal: 210, max: 240)
     }
 
     /// 侧栏开关,放在详情栏那段工具栏的最前(收起时贴着红绿灯,展开时贴着侧栏)。
@@ -276,10 +257,8 @@ struct SettingsView: View {
         case .general: GeneralSettingsPage()
         case .alerts: AlertsSettingsPage()
         case .aiAgents: AIAgentsSettingsPage()
-        case .appList: AppListSettingsPage()
         case .notifications: NotificationListSettingsPage()
         case .hotkeys: HotkeysSettingsView()
-        case .pomodoro: PomodoroSettingsView()
         case .keepAwake: KeepAwakeSettingsView()
         case .about: AboutSettingsPage()
         }

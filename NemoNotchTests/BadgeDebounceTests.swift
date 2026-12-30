@@ -45,14 +45,7 @@ struct BadgeDebounceTests {
             mediaService: MediaService(disableLiveUpdates: true),
             calendarService: CalendarService(),
             aiService: AICLIMonitorService(),
-            notificationService: NotificationService(),
             agentRegistry: AgentMonitorRegistry(),
-            pomodoroService: PomodoroTimerService(
-                taskStore: TaskStore(),
-                historyStore: PomodoroHistoryStore(),
-                appSettings: AppSettings(),
-                permissionMonitor: nil
-            ),
             appSettings: AppSettings(),
             schedule: clock.schedule
         )

@@ -1,4 +1,34 @@
+@preconcurrency import CryptoKit
 @preconcurrency import Foundation
+
+/// 资产指纹策略:已解压的 dylib 是否需要随 bundle 内资产更新而重解压。
+/// 旧安装第一次带上本逻辑时 `recordedFingerprint` 为 nil → 强制重解压一次,
+/// 把打了 `@autoreleasepool` 补丁的 dylib 铺下去(否则老用户升级 app 后
+/// `~/Library/Application Support/NemoNotch/` 里的旧 dylib 永远不会被替换)。
+enum DylibExtractionPolicy {
+    static func needsExtraction(
+        destExists: Bool,
+        recordedFingerprint: String?,
+        assetFingerprint: String
+    ) -> Bool {
+        guard destExists else { return true }
+        return recordedFingerprint != assetFingerprint
+    }
+}
+
+/// 泄漏看门狗策略:perl 守护 footprint 达阈值即回收。主修复是 dylib 的
+/// `@autoreleasepool` 补丁(scripts/build-mediaremote-mini.sh);这里是兜底——
+/// artwork 场景(放歌时 MB 级/发)无法在探针里可靠驱动,守卫不依赖归因。
+enum DaemonMemoryPolicy {
+    static let recycleThresholdBytes = 256 * 1024 * 1024
+
+    static func shouldRecycle(
+        footprintBytes: Int,
+        thresholdBytes: Int = recycleThresholdBytes
+    ) -> Bool {
+        footprintBytes >= thresholdBytes
+    }
+}
 
 final class NowPlayingCLI: @unchecked Sendable {
     private static let infoKeyMapping: [String: String] = [
@@ -27,7 +57,7 @@ final class NowPlayingCLI: @unchecked Sendable {
     private var pendingCompletion: (([String: Any]?) -> Void)?
     private var timeoutItem: DispatchWorkItem?
 
-    // Fallback helpers (one-shot)
+    /// Fallback helpers (one-shot)
     private let fallbackHelpers: [HelperType]
 
     private enum HelperType {
@@ -50,7 +80,9 @@ final class NowPlayingCLI: @unchecked Sendable {
         if let path = Self.findExternal() {
             helpers.append(.external(path))
         }
-        if helpers.isEmpty { helpers = [.unavailable] }
+        if helpers.isEmpty {
+            helpers = [.unavailable]
+        }
         fallbackHelpers = helpers
     }
 
@@ -82,13 +114,15 @@ final class NowPlayingCLI: @unchecked Sendable {
 
     @discardableResult
     private func ensureDaemon() -> Bool {
-        if let p = daemonProcess, p.isRunning { return true }
+        if let p = daemonProcess, p.isRunning {
+            return true
+        }
         return startDaemon()
     }
 
     private func startDaemon() -> Bool {
         guard let helper = fallbackHelpers.first,
-              case .bundled(let script, let dylib) = helper else {
+              case let .bundled(script, dylib) = helper else {
             return false
         }
 
@@ -129,7 +163,7 @@ final class NowPlayingCLI: @unchecked Sendable {
         daemonStdout?.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
             guard !data.isEmpty, let self else { return }
-            self.queue.async {
+            queue.async {
                 self.handleDaemonData(data)
             }
         }
@@ -159,6 +193,43 @@ final class NowPlayingCLI: @unchecked Sendable {
         _ = startDaemon()
     }
 
+    // MARK: - 泄漏看门狗
+
+    /// `RUSAGE_INFO_V3` flavor;`RUSAGE_INFO_*` 是 C 宏 Swift 不可见,按
+    /// sys/resource.h 硬编码。刻意不用 `rusage_info_current`(指向 SDK 最新
+    /// 版结构,与内核写回长度不一致会 SIGABRT,PerfProbe 实案见 AGENTS.md);
+    /// 显式 v3 结构 + v3 flavor 与外部监控工具同款,实测安全。
+    private static let rusageInfoV3Flavor: Int32 = 3
+
+    private static func daemonFootprintBytes(pid: pid_t) -> Int? {
+        var info = rusage_info_v3()
+        // SDK 的 Swift 桥接把出参声明成 UnsafeMutablePointer<rusage_info_t?>
+        // (指向"可选裸指针");把 v3 结构体存储重绑成该类型后传首地址——内核
+        // 按 flavor=3 写回整个 v3 结构,缓冲区尺寸即 sizeof(rusage_info_v3)。
+        let result = withUnsafeMutableBytes(of: &info) { raw -> Int32 in
+            let typed = raw.bindMemory(to: rusage_info_t?.self)
+            // PerfProbe 实案雷的是 rusage_info_current(SDK 最新版枚举,结构
+            // 长度与内核写回不一致 SIGABRT);本行显式 RUSAGE_INFO_V3 + v3
+            // 结构体,2026-11-05 独立探针本机实跑 rc=0,评审记录留证据。
+            return proc_pid_rusage(pid, rusageInfoV3Flavor, typed.baseAddress!) // fence: allow
+        }
+        guard result == 0 else { return nil }
+        return Int(info.ri_phys_footprint)
+    }
+
+    /// 每收到一轮完整响应查一次(≈2s 一发,一个 syscall,可忽略);超阈值
+    /// 走现成 restartDaemon。在 `queue` 上调用,与超时重启同款上下文。
+    private func recycleDaemonIfBloated() {
+        guard let process = daemonProcess, process.isRunning,
+              let footprint = Self.daemonFootprintBytes(pid: process.processIdentifier),
+              DaemonMemoryPolicy.shouldRecycle(footprintBytes: footprint) else { return }
+        LogService.info(
+            "daemon footprint \(footprint / 1_048_576)MB over threshold, recycling (leak guard)",
+            category: "NowPlayingCLI"
+        )
+        restartDaemon()
+    }
+
     // MARK: - Daemon Fetch
 
     private func fetchViaDaemon(completion: @Sendable @escaping ([String: Any]?) -> Void) {
@@ -170,12 +241,7 @@ final class NowPlayingCLI: @unchecked Sendable {
         pendingCompletion = completion
         responseBuffer = Data()
 
-        guard let data = "\n".data(using: .utf8) else {
-            finishPending(nil)
-            return
-        }
-
-        guard let stdin = daemonStdin, let p = daemonProcess, p.isRunning else {
+        guard let data = "\n".data(using: .utf8), let stdin = daemonStdin, let p = daemonProcess, p.isRunning else {
             finishPending(nil)
             return
         }
@@ -183,7 +249,7 @@ final class NowPlayingCLI: @unchecked Sendable {
 
         let item = DispatchWorkItem { [weak self] in
             guard let self else { return }
-            self.queue.async {
+            queue.async {
                 self.handleDaemonTimeout()
             }
         }
@@ -209,6 +275,8 @@ final class NowPlayingCLI: @unchecked Sendable {
         } else {
             finishPending(nil)
         }
+
+        recycleDaemonIfBloated()
     }
 
     private func handleDaemonTimeout() {
@@ -243,12 +311,14 @@ final class NowPlayingCLI: @unchecked Sendable {
         }
 
         switch helper {
-        case .bundled(let script, let dylib):
+        case let .bundled(script, dylib):
             guard let data = runProcess(
                 executable: "/usr/bin/perl",
                 arguments: [script, dylib, "adapter_get_env"],
                 sourceTag: "cli/perl"
-            ) else { next(); return }
+            ) else { next()
+                return
+            }
 
             if let jsonObject = try? JSONSerialization.jsonObject(with: data),
                let info = Self.convertToMediaInfo(jsonObject) {
@@ -257,13 +327,24 @@ final class NowPlayingCLI: @unchecked Sendable {
                 next()
             }
 
-        case .external(let path):
+        case let .external(path):
             guard let data = runProcess(
                 executable: path,
-                arguments: ["get", "--json", "title", "artist", "album",
-                            "duration", "elapsedTime", "playbackRate", "artworkData"],
+                arguments: [
+                    "get",
+                    "--json",
+                    "title",
+                    "artist",
+                    "album",
+                    "duration",
+                    "elapsedTime",
+                    "playbackRate",
+                    "artworkData",
+                ],
                 sourceTag: "cli/external"
-            ) else { next(); return }
+            ) else { next()
+                return
+            }
 
             if let jsonObject = try? JSONSerialization.jsonObject(with: data),
                let info = Self.convertToMediaInfo(jsonObject) {
@@ -314,7 +395,10 @@ final class NowPlayingCLI: @unchecked Sendable {
         if process.terminationStatus != 0 {
             if let stderrText = String(data: stderrPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8),
                !stderrText.isEmpty {
-                LogService.error("\(sourceTag) exit=\(process.terminationStatus), stderr=\(stderrText.trimmingCharacters(in: .whitespacesAndNewlines))", category: "NowPlayingCLI")
+                LogService.error(
+                    "\(sourceTag) exit=\(process.terminationStatus), stderr=\(stderrText.trimmingCharacters(in: .whitespacesAndNewlines))",
+                    category: "NowPlayingCLI"
+                )
             } else {
                 LogService.error("\(sourceTag) exit=\(process.terminationStatus)", category: "NowPlayingCLI")
             }
@@ -335,8 +419,16 @@ final class NowPlayingCLI: @unchecked Sendable {
 
     private static func extractDylib(gzPath: String) -> String? {
         let dest = (supportDir as NSString).appendingPathComponent("MediaRemoteMini.dylib")
+        let fingerprintPath = dest + ".sha256"
+        let assetFingerprint = sha256HexOfFile(atPath: gzPath)
 
-        if FileManager.default.fileExists(atPath: dest) {
+        // 资产指纹变了(或旧安装第一次带上本逻辑)→ 删旧重解压;
+        // 指纹一致 → 直接复用已解压产物,不重复 gunzip。
+        if !DylibExtractionPolicy.needsExtraction(
+            destExists: FileManager.default.fileExists(atPath: dest),
+            recordedFingerprint: try? String(contentsOfFile: fingerprintPath, encoding: .utf8),
+            assetFingerprint: assetFingerprint
+        ) {
             return dest
         }
 
@@ -361,7 +453,10 @@ final class NowPlayingCLI: @unchecked Sendable {
         do {
             try process.run()
         } catch {
-            LogService.error("bundled extract failed to run gunzip: \(error.localizedDescription)", category: "NowPlayingCLI")
+            LogService.error(
+                "bundled extract failed to run gunzip: \(error.localizedDescription)",
+                category: "NowPlayingCLI"
+            )
             try? outputHandle.close()
             try? FileManager.default.removeItem(atPath: tempDest)
             return nil
@@ -385,7 +480,10 @@ final class NowPlayingCLI: @unchecked Sendable {
         guard process.terminationStatus == 0 else {
             if let stderrText = String(data: stderr.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8),
                !stderrText.isEmpty {
-                LogService.error("bundled extract exit=\(process.terminationStatus), stderr=\(stderrText.trimmingCharacters(in: .whitespacesAndNewlines))", category: "NowPlayingCLI")
+                LogService.error(
+                    "bundled extract exit=\(process.terminationStatus), stderr=\(stderrText.trimmingCharacters(in: .whitespacesAndNewlines))",
+                    category: "NowPlayingCLI"
+                )
             } else {
                 LogService.error("bundled extract exit=\(process.terminationStatus)", category: "NowPlayingCLI")
             }
@@ -406,6 +504,8 @@ final class NowPlayingCLI: @unchecked Sendable {
                 try FileManager.default.removeItem(atPath: dest)
             }
             try FileManager.default.moveItem(atPath: tempDest, toPath: dest)
+            // 成功后记资产指纹;写失败不致命(下次启动多解压一次而已)。
+            try? assetFingerprint.write(toFile: fingerprintPath, atomically: true, encoding: .utf8)
             return dest
         } catch {
             try? FileManager.default.removeItem(atPath: tempDest)
@@ -413,11 +513,18 @@ final class NowPlayingCLI: @unchecked Sendable {
         }
     }
 
+    private static func sha256HexOfFile(atPath path: String) -> String {
+        guard let data = FileManager.default.contents(atPath: path) else { return "" }
+        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
     // MARK: - Fallback search
 
     private static func findSystemDylib() -> String? {
-        for path in ["/opt/homebrew/lib/nowplaying-cli/MediaRemoteMini.dylib",
-                     "/usr/local/lib/nowplaying-cli/MediaRemoteMini.dylib"] {
+        for path in [
+            "/opt/homebrew/lib/nowplaying-cli/MediaRemoteMini.dylib",
+            "/usr/local/lib/nowplaying-cli/MediaRemoteMini.dylib",
+        ] {
             if FileManager.default.fileExists(atPath: path) {
                 return path
             }
@@ -489,7 +596,7 @@ final class NowPlayingCLI: @unchecked Sendable {
 
         let title = mediaInfo["kMRMediaRemoteNowPlayingInfoTitle"] as? String ?? ""
         let artist = mediaInfo["kMRMediaRemoteNowPlayingInfoArtist"] as? String ?? ""
-        if title.isEmpty && artist.isEmpty {
+        if title.isEmpty, artist.isEmpty {
             return nil
         }
 

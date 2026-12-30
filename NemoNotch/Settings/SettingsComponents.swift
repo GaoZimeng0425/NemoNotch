@@ -14,47 +14,6 @@ enum SettingsMetrics {
     static let rowHPadding: CGFloat = 12
 }
 
-// MARK: - 侧栏搜索条
-
-/// Atoll 式侧栏顶部搜索条:放大镜 + plain TextField + 清除钮,圆角材质底。
-/// 实时驱动 `SettingsSearchModel.query`(侧栏过滤),回车触发 `onSubmit`。
-struct SettingsSidebarSearchBar: View {
-    @Binding var text: String
-    var onSubmit: () -> Void = {}
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.secondary)
-            TextField("settings.search.placeholder", text: $text)
-                .textFieldStyle(.plain)
-                .font(.system(size: 13))
-                .onSubmit(onSubmit)
-            if !text.isEmpty {
-                Button {
-                    text = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(Text("settings.search.clear"))
-            }
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(.quaternary)
-        )
-        .padding(.horizontal, 12)
-        .padding(.top, 12)
-        .padding(.bottom, 8)
-    }
-}
-
 // MARK: - 侧栏图标
 
 /// 系统设置风格的彩色渐变图标方块:渐变底 + 白色 SF Symbol + 0.5pt 高光
@@ -107,36 +66,41 @@ enum ProviderTint {
 
 // MARK: - Provider 卡片
 
-/// A hook-based provider card with install / reinstall / uninstall actions.
+/// A provider card driven by the monitoring toggle: on = hooks installed,
+/// discovery polling, events routed; off = fully silent (hook uninstalled,
+/// polling stopped, sessions cleared). The status line keeps the hook's
+/// on-disk truth for diagnosis — "on but not installed" heals on next launch.
 struct HookCard<Logo: View>: View {
     let name: String
     let tint: Color
+    /// The user's intent — the toggle value.
+    let isOn: Bool
+    /// On-disk fact, for the status line only.
     let isInstalled: Bool
     @ViewBuilder let logo: () -> Logo
-    let onInstall: () -> Void
-    let onUninstall: () -> Void
+    let onToggle: (Bool) -> Void
 
     var body: some View {
         ProviderCard(
             name: name,
             tint: tint,
-            isOn: isInstalled,
-            onLabel: "settings.status.installed",
-            offLabel: "settings.status.not_installed",
+            isOn: isOn,
+            onLabel: isInstalled
+                ? LocalizedStringKey("settings.status.installed")
+                : LocalizedStringKey("settings.status.auto_install"),
+            offLabel: "settings.status.monitoring_off",
             logo: logo,
             actions: {
-                VStack(alignment: .trailing, spacing: 6) {
-                    if isInstalled {
-                        Button("settings.reinstall", action: onInstall)
-                            .controlSize(.small)
-                        Button("settings.uninstall_hooks", role: .destructive, action: onUninstall)
-                            .controlSize(.small)
-                    } else {
-                        Button("settings.install_hooks", action: onInstall)
-                            .controlSize(.small)
-                            .buttonStyle(.borderedProminent)
-                    }
-                }
+                Toggle(
+                    "",
+                    isOn: Binding(
+                        get: { isOn },
+                        set: { onToggle($0) }
+                    )
+                )
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
             }
         )
     }

@@ -11,6 +11,13 @@ final class EdgeBarController: NSObject {
     /// The card's buttons, resolved by their drawn frames.
     enum CardButton: Hashable {
         case allow, deny, jump
+        /// An option of a multi-choice ask: (question index, option index).
+        case pick(Int, Int)
+        /// Sends a picked multi-choice draft (multi-select, or several
+        /// questions answered together).
+        case send
+        /// Acknowledges a quota alert (its card goes).
+        case acknowledge
     }
 
     private(set) var isOpen = false
@@ -26,10 +33,21 @@ final class EdgeBarController: NSObject {
     /// The selected row's slot; kept after deselect so a leaving card fades
     /// where it was.
     private(set) var cardSlot = 0
+    /// With a usage section selected, its top down the bar (the card sits
+    /// level with it); nil while a session's card is up. Kept after
+    /// deselect, like `cardSlot`.
+    private(set) var cardLevel: CGFloat?
     private(set) var scrollOffset: CGFloat = 0
     private(set) var isOverHead = false
     private(set) var hoveredButton: CardButton?
     private(set) var pressedButton: CardButton?
+    /// The picked options of a multi-choice ask (question → option indexes),
+    /// for the card's ticks; a single single-select question answers with
+    /// its press and never lands here.
+    private(set) var askPicks: [Int: Set<Int>] = [:]
+    /// The approval whose picks `askPicks` belong to (tool use id); a new
+    /// ask resets the draft.
+    @ObservationIgnored private var askKey: String?
     /// The beat counter: runs only while a drawn ring is waiting.
     private(set) var beat = 0
     /// Where the bar lives: docked to a screen's left or right edge, or a
@@ -46,6 +64,7 @@ final class EdgeBarController: NSObject {
     private static var initialPlacement: EdgeBarPlacement {
         UITestMode.isActive ? .standard : EdgeBarPlacement.load(from: .standard)
     }
+
     /// Where the bar's top rests in the canvas, and the canvas height — set
     /// by the dock cycle and the drag so view and window never disagree.
     private(set) var restTop: CGFloat = 200
@@ -79,6 +98,7 @@ final class EdgeBarController: NSObject {
     @ObservationIgnored private let store: AISessionStore
     @ObservationIgnored private let appSettings: AppSettings
     @ObservationIgnored private let usageQuota: UsageQuotaService
+    @ObservationIgnored private let alerts: QuotaAlertMonitor
     @ObservationIgnored private let aiMonitor: AICLIMonitorService
     @ObservationIgnored private let chatBubble: ChatBubbleController
     @ObservationIgnored private let hover = EdgeBarHoverIntent()
@@ -90,6 +110,7 @@ final class EdgeBarController: NSObject {
     @ObservationIgnored private var started = false
     @ObservationIgnored private var usagePrimed = false
     @ObservationIgnored private var hostNames: [String: String?] = [:]
+    @ObservationIgnored private var lastUsageDetails: [QuotaProvider: EdgeBarUsageDetail] = [:]
     /// Every readable line, before fitting to the window.
     @ObservationIgnored private var rawUsageLines: [EdgeBarUsageLine] = []
 
@@ -97,12 +118,14 @@ final class EdgeBarController: NSObject {
         store: AISessionStore,
         appSettings: AppSettings,
         usageQuota: UsageQuotaService,
+        alerts: QuotaAlertMonitor,
         aiMonitor: AICLIMonitorService,
         chatBubble: ChatBubbleController
     ) {
         self.store = store
         self.appSettings = appSettings
         self.usageQuota = usageQuota
+        self.alerts = alerts
         self.aiMonitor = aiMonitor
         self.chatBubble = chatBubble
         super.init()
@@ -140,6 +163,7 @@ final class EdgeBarController: NSObject {
             _ = store.sortedSessions.map { "\($0.id):\($0.phase):\($0.lastEventTime)" }
             _ = appSettings.aiStatusFabEnabled
             _ = usageQuota.quotas
+            _ = alerts.alerts
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 self?.observe()
@@ -161,6 +185,7 @@ final class EdgeBarController: NSObject {
             applyDock()
         }
         let next = EdgeBarModel.content(of: store.sortedSessions)
+        let previous = content
         if next != content {
             content = next
         }
@@ -175,17 +200,202 @@ final class EdgeBarController: NSObject {
         fitUsage()
         setIfChanged(\.openWidth, measuredOpenWidth(next))
         setIfChanged(\.scrollOffset, min(scrollOffset, EdgeBarMetrics.maxScrollOffset(rows: next.rows.count)))
-        if let selectedRow, !next.rows.contains(where: { $0.id == selectedRow }) {
-            deselect()
-        } else if let selectedRow, let slot = next.rows.firstIndex(where: { $0.id == selectedRow }) {
-            setIfChanged(\.cardSlot, slot)
-        }
+        revalidateSelection()
+        syncAskPicks()
+        autoCard(previous: previous, next: next)
+        autoAlert()
         updateBodyRect()
         updateBeat()
     }
 
+    /// The selected card's target still there? Follow it (the usage block
+    /// moves with the list's length; a section may be cut by `fitUsage`),
+    /// else drop the card.
+    private func revalidateSelection() {
+        guard let selectedRow else { return }
+        if EdgeBarAlertCards.alertID(ofCardID: selectedRow) != nil {
+            if let alert = alert(ofCardID: selectedRow) {
+                setIfChanged(\.cardLevel, alertLevel(alert))
+            } else {
+                deselect()
+            }
+        } else if let provider = EdgeBarUsage.provider(ofCardID: selectedRow) {
+            if let level = EdgeBarUsage.sectionTop(of: provider, in: usageLines, rows: content.rows.count) {
+                setIfChanged(\.cardLevel, level)
+            } else {
+                deselect()
+            }
+        } else if let slot = content.rows.firstIndex(where: { $0.id == selectedRow }) {
+            setIfChanged(\.cardSlot, slot)
+        } else {
+            deselect()
+        }
+    }
+
     func session(_ id: String) -> AISessionState? {
         store.get(id)
+    }
+
+    /// Keeps the ask draft with the ask it belongs to: answered, replaced
+    /// or gone (card down) clears the picks.
+    private func syncAskPicks() {
+        let key: String? = if let id = selectedRow, let session = store.get(id),
+                              case let .waitingForApproval(ctx) = session.phase, ctx.interactivePrompt != nil {
+            ctx.toolUseId
+        } else {
+            nil
+        }
+        if key != askKey {
+            askKey = key
+            askPicks = [:]
+        }
+    }
+
+    // MARK: - Auto card
+
+    /// Whether the bar opened itself for an approval (`EdgeBarAutoCard`).
+    /// Such a bar is held open until the last approval is answered — a
+    /// cursor crossing it changes nothing (a stray exit must not take the
+    /// ask away); answered, it closes itself (a cursor on the bar keeps it until that cursor leaves).
+    @ObservationIgnored private var autoOpened = false
+
+    /// The alert cards the last refresh saw; arrivals are measured against it.
+    @ObservationIgnored private var knownAlerts: [String] = []
+
+    /// Until when a card's removal still owns the screen — the bar folds
+    /// after it, not alongside it (see `EdgeBarAutoCard.closePlan`).
+    @ObservationIgnored private var cardGoneBy: Date?
+
+    /// An exit does not fold the bar while this is true.
+    private var holdsBarForApproval: Bool {
+        autoOpened && (isOpen ? content.rows : content.closedRows).contains { $0.phase.isWaitingForApproval }
+    }
+
+    private func autoCard(previous: EdgeBarModel.Content, next: EdgeBarModel.Content) {
+        guard !UITestMode.isActive, !isDragging else { return }
+        let decision = EdgeBarAutoCard.plan(
+            previous: previous.rows.map { EdgeBarAutoCard.Candidate(id: $0.id, phase: $0.phase) },
+            next: next.rows.map { EdgeBarAutoCard.Candidate(id: $0.id, phase: $0.phase) },
+            isOpen: isOpen,
+            selectedRow: selectedRow
+        )
+        if decision.open, let id = decision.select {
+            hover.openNow()
+            autoOpened = true
+            LogService.info("Auto-opened the bar: \(id.prefix(8)) waiting for approval", category: "EdgeBar")
+            reveal(id)
+            select(id)
+        } else if let id = decision.select {
+            LogService.info("Auto-selected the card of \(id.prefix(8))", category: "EdgeBar")
+            reveal(id)
+            select(id)
+        }
+        switch EdgeBarAutoCard.closePlan(
+            autoOpened: autoOpened,
+            approvalWaiting: next.rows.contains { $0.phase.isWaitingForApproval },
+            alertsPending: !alerts.alerts.isEmpty,
+            pointerOnBar: pointerOnBar(),
+            cardGoneBy: cardGoneBy,
+            now: Date()
+        ) {
+        case .close:
+            autoOpened = false
+            hover.closeNow()
+            LogService.info("Auto-closed the bar: no approval waiting, no alert pending", category: "EdgeBar")
+        case let .waitForCard(recheckIn):
+            // The acknowledged card is still leaving; fold after it, with fresh
+            // state when it is gone (a cursor may have come, an alert may arrive).
+            DispatchQueue.main.asyncAfter(deadline: .now() + recheckIn) { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, self.isOpen else { return }
+                    self.refresh()
+                }
+            }
+        case .standDown:
+            break
+        }
+    }
+
+    // MARK: - Alerts
+
+    private var pendingAlertCards: [String] {
+        alerts.alerts.map(EdgeBarAlertCards.cardID)
+    }
+
+    private var approvalSelected: Bool {
+        selectedRow.flatMap { store.get($0)?.phase.isWaitingForApproval } ?? false
+    }
+
+    /// An open bar with an alert pending does not fold on an exit — the alert
+    /// must be seen and acknowledged.
+    private var holdsBarForAlert: Bool {
+        isOpen && !alerts.alerts.isEmpty
+    }
+
+    /// The pending alert a card id names; nil when its card is not up to date.
+    func alert(ofCardID id: String) -> QuotaAlert? {
+        alerts.alerts.first { EdgeBarAlertCards.cardID($0) == id }
+    }
+
+    /// Level with the provider's usage section; a section cut for room puts
+    /// the card at the block's top.
+    private func alertLevel(_ alert: QuotaAlert) -> CGFloat {
+        EdgeBarUsage.sectionTop(of: alert.key.provider, in: usageLines, rows: content.rows.count)
+            ?? EdgeBarUsage.top(rows: content.rows.count)
+    }
+
+    private func autoAlert() {
+        let pending = pendingAlertCards
+        defer { knownAlerts = pending }
+        guard !UITestMode.isActive, !isDragging else { return }
+        let decision = EdgeBarAlertCards.plan(
+            previous: knownAlerts,
+            pending: pending,
+            isOpen: isOpen,
+            selectedRow: selectedRow,
+            approvalSelected: approvalSelected
+        )
+        if decision.open, let id = decision.select {
+            hover.openNow()
+            autoOpened = true
+            LogService.info("Auto-opened the bar: quota alert \(id)", category: "EdgeBar")
+            select(id)
+        } else if let id = decision.select {
+            LogService.info("Auto-selected the card of quota alert \(id)", category: "EdgeBar")
+            select(id)
+        }
+    }
+
+    /// Scroll a row into the visible list: an auto-shown card may speak for
+    /// a row beyond the fold.
+    private func reveal(_ id: String) {
+        guard let slot = content.rows.firstIndex(where: { $0.id == id }),
+              !EdgeBarMetrics.isRowVisible(slot, rows: content.rows.count, offset: scrollOffset)
+        else { return }
+        setIfChanged(\.scrollOffset, min(
+            EdgeBarMetrics.slotTop(slot) - EdgeBarMetrics.listTop,
+            EdgeBarMetrics.maxScrollOffset(rows: content.rows.count)
+        ))
+    }
+
+    /// Where the cursor stands now, in the hosting view's coordinates — the
+    /// same conversion the tracking areas use.
+    private func pointerOnBar() -> Bool {
+        guard let window, let hosting else { return false }
+        let point = hosting.convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        return hosting.bodyRect.contains(point) || hosting.cardRect?.contains(point) == true
+    }
+
+    /// A provider's quota for the usage card. A fetch that failed
+    /// transiently keeps the last reading — as its section in the block does
+    /// (`EdgeBarUsage.lines(previous:)`), so the card never goes blank under
+    /// the cursor.
+    func usageDetail(_ provider: QuotaProvider) -> EdgeBarUsageDetail? {
+        if let fresh = usageQuota.quotas[provider].flatMap(EdgeBarUsageDetail.init) {
+            lastUsageDetails[provider] = fresh
+            return fresh
+        }
+        return EdgeBarUsage.section(of: provider, in: usageLines).isEmpty ? nil : lastUsageDetails[provider]
     }
 
     /// The app the session runs in, named for the card's "Open in …".
@@ -252,9 +462,12 @@ final class EdgeBarController: NSObject {
         // Laid out before the window moves (see `carry`): a drop changes form.
         hosting?.layoutSubtreeIfNeeded()
         window.setFrame(envelope(on: visible), display: true)
+        // Always re-fronted, even when already visible: the --flash UI-test
+        // backdrop shares the bar's level and relies on this to sit under it.
         window.orderFrontRegardless()
         // The room under the bar may have changed: refit the usage block.
         fitUsage()
+        revalidateSelection()
         setIfChanged(\.openWidth, measuredOpenWidth(content))
         updateBodyRect()
     }
@@ -363,7 +576,23 @@ final class EdgeBarController: NSObject {
             setIfChanged(\.hoveredRow, nil)
             setIfChanged(\.hoveredButton, nil)
             setIfChanged(\.isOverHead, false)
-            hover.pointerExited()
+            // A bar held open by an approval is not the cursor's to fold: a
+            // hand crossing it on the way elsewhere must not take the ask
+            // away. It closes when the approval is answered (or dragged, or
+            // the feature goes off) — never by a stray exit.
+            if holdsBarForApproval || holdsBarForAlert {
+                // A held bar is not the cursor's to fold. Leaving it with an alert
+                // pending brings the alert's card back (a hovered row's card had it).
+                if let id = EdgeBarAlertCards.reclaim(
+                    pending: pendingAlertCards,
+                    selectedRow: selectedRow,
+                    approvalSelected: approvalSelected
+                ) {
+                    select(id)
+                }
+            } else {
+                hover.pointerExited()
+            }
         case let .moved(point):
             let bar = barPoint(point)
             setIfChanged(\.isOverHead, EdgeBarMetrics.isOverHead(x: bar.x, y: bar.y))
@@ -384,14 +613,20 @@ final class EdgeBarController: NSObject {
         return CGPoint(x: (point.x - anchor) * side.sign, y: point.y - barTop)
     }
 
+    /// The session row, or the usage section, under a point: both bring a
+    /// card up the same way (dwell, then move).
     private func row(at bar: CGPoint) -> String? {
-        guard isOpen,
-              let slot = EdgeBarMetrics.slot(
-                  x: bar.x, y: bar.y, width: openWidth,
-                  rows: content.rows.count, offset: scrollOffset
-              )
-        else { return nil }
-        return content.rows[slot].id
+        guard isOpen else { return nil }
+        if let slot = EdgeBarMetrics.slot(
+            x: bar.x, y: bar.y, width: openWidth,
+            rows: content.rows.count, offset: scrollOffset
+        ) {
+            return content.rows[slot].id
+        }
+        return EdgeBarUsage.provider(
+            x: bar.x, y: bar.y, width: openWidth,
+            rows: content.rows.count, lines: usageLines
+        ).map(EdgeBarUsage.cardID)
     }
 
     private func button(at point: CGPoint) -> CardButton? {
@@ -416,6 +651,14 @@ final class EdgeBarController: NSObject {
         isOpen = true
         updateBodyRect()
         updateBeat()
+        // A hover-opened bar shows the pending alert when nothing else is up.
+        if let id = EdgeBarAlertCards.reclaim(
+            pending: pendingAlertCards,
+            selectedRow: selectedRow,
+            approvalSelected: approvalSelected
+        ) {
+            select(id)
+        }
         // The still cursor's row (the bar opened under it).
         if let window, let hosting {
             let point = hosting.convert(window.mouseLocationOutsideOfEventStream, from: nil)
@@ -424,6 +667,9 @@ final class EdgeBarController: NSObject {
     }
 
     private func closeBar() {
+        // However the bar closed, it is no longer the auto-opened one —
+        // a stale flag would log a phantom "auto-closed" on a later refresh.
+        autoOpened = false
         deselect()
         hoveredRow = nil
         isOpen = false
@@ -433,17 +679,45 @@ final class EdgeBarController: NSObject {
     }
 
     private func select(_ id: String) {
-        guard isOpen, let slot = content.rows.firstIndex(where: { $0.id == id }) else { return }
+        guard isOpen else { return }
+        if let alert = alert(ofCardID: id) {
+            // An alert card has one button of its own; none of a session card's may linger.
+            buttonRects = [:]
+            hoveredButton = nil
+            pressedButton = nil
+            cardLevel = alertLevel(alert)
+            selectedRow = id
+            return
+        }
+        if let provider = EdgeBarUsage.provider(ofCardID: id) {
+            guard let level = EdgeBarUsage.sectionTop(of: provider, in: usageLines, rows: content.rows.count)
+            else { return }
+            // A usage card has no buttons: none of a session card's may linger.
+            buttonRects = [:]
+            hoveredButton = nil
+            pressedButton = nil
+            cardLevel = level
+            selectedRow = id
+            return
+        }
+        guard let slot = content.rows.firstIndex(where: { $0.id == id }) else { return }
+        cardLevel = nil
         cardSlot = slot
         selectedRow = id
     }
 
     private func deselect() {
         rowSwitch.cancel()
+        askPicks = [:]
         buttonRects = [:]
         hoveredButton = nil
         pressedButton = nil
         selectedRow = nil
+        // While the bar stays open, a card going away is still leaving the
+        // screen: the bar's own fold waits it out (see `EdgeBarAutoCard.closePlan`).
+        if isOpen, hosting?.cardRect != nil {
+            cardGoneBy = Date().addingTimeInterval(EdgeBarMotion.cardRemovalHold)
+        }
         hosting?.cardRect = nil
     }
 
@@ -478,6 +752,21 @@ final class EdgeBarController: NSObject {
     static let tearOff: CGFloat = 48
 
     @ObservationIgnored private var isDragging = false
+
+    /// A drag moves the window with the cursor, every event. Anything the
+    /// drag changes in the view must land in that same frame — no fades, no
+    /// curves: an animated change keeps the old content on screen for its
+    /// duration at the window's NEW origin (an open panel and its card rode
+    /// along, stale, for ~4 frames at tear-off; docking showed a blank frame
+    /// and a 0.16s fade — screen-recorded 2026-10-20).
+    private static var instant: Transaction {
+        var transaction = Transaction(animation: nil)
+        // The line that matters: `animation: nil` alone leaves the views'
+        // `.animation(_:value:)` and a transition's attached `.animation(_:)`
+        // (the card's fade, the names') running.
+        transaction.disablesAnimations = true
+        return transaction
+    }
 
     /// Kept where the OPEN body still fits below it — the longest list
     /// (7.5 rows and the summary); the usage block fits itself to what room
@@ -532,17 +821,21 @@ final class EdgeBarController: NSObject {
                     : abs(dy) > Self.dragThreshold || away > Self.tearOff
                 guard moved else { continue }
                 dragging = true
-                isDragging = true
-                hover.closeNow()
+                withTransaction(Self.instant) {
+                    isDragging = true
+                    hover.closeNow()
+                }
             }
             if !carrying, away > Self.tearOff {
                 carrying = true
             }
-            if carrying {
-                carry(to: cursor, grab: grab)
-            } else {
-                setIfChanged(\.restTop, clampedTop(startTop + dy, canvasHeight: canvasHeight))
-                updateBodyRect()
+            withTransaction(Self.instant) {
+                if carrying {
+                    carry(to: cursor, grab: grab)
+                } else {
+                    setIfChanged(\.restTop, clampedTop(startTop + dy, canvasHeight: canvasHeight))
+                    updateBodyRect()
+                }
             }
         }
         // The loop consumed the mouse-up: whatever click() says, the press
@@ -551,18 +844,20 @@ final class EdgeBarController: NSObject {
             _ = click(at: point)
             return true
         }
-        isDragging = false
-        if carrying {
-            settle(at: cursor)
-        } else {
-            placement.top = restTop / canvasHeight
+        withTransaction(Self.instant) {
+            isDragging = false
+            if carrying {
+                settle(at: cursor)
+            } else {
+                placement.top = restTop / canvasHeight
+            }
+            chosenPlacement = placement
+            // A UI-test run never writes over the machine user's placement.
+            if !UITestMode.isActive {
+                chosenPlacement.save(to: .standard)
+            }
+            applyDock()
         }
-        chosenPlacement = placement
-        // A UI-test run never writes over the machine user's placement.
-        if !UITestMode.isActive {
-            chosenPlacement.save(to: .standard)
-        }
-        applyDock()
         LogService.info(
             "Edge bar placed: \(placement.mode.rawValue) \(placement.side.rawValue), top \(Int(restTop)) / \(Int(canvasHeight))",
             category: "EdgeBar"
@@ -648,11 +943,22 @@ final class EdgeBarController: NSObject {
     }
 
     private func perform(_ button: CardButton, sessionId: String) {
+        if let alertID = EdgeBarAlertCards.alertID(ofCardID: sessionId) {
+            if button == .acknowledge {
+                alerts.acknowledge(alertID)
+            }
+            return
+        }
+        guard EdgeBarUsage.provider(ofCardID: sessionId) == nil else { return }
         switch button {
         case .allow:
             aiMonitor.respondToPermission(sessionId: sessionId, approved: true)
         case .deny:
             aiMonitor.respondToPermission(sessionId: sessionId, approved: false)
+        case let .pick(question, option):
+            pickAsk(question: question, option: option, sessionId: sessionId)
+        case .send:
+            sendAsk(sessionId: sessionId)
         case .jump:
             guard let session = store.get(sessionId) else { return }
             hover.closeNow()
@@ -661,7 +967,45 @@ final class EdgeBarController: NSObject {
                 expectedBundleId: session.launchingAppBundleId,
                 tabLink: session.tabLinkURL
             )
+        case .acknowledge:
+            break
         }
+    }
+
+    /// A press on an ask's option: one single-select question answers with
+    /// the press; anything else (ticks, or several questions answered
+    /// together) only picks, and Send sends.
+    private func pickAsk(question: Int, option: Int, sessionId: String) {
+        guard let session = store.get(sessionId),
+              case let .waitingForApproval(ctx) = session.phase,
+              let prompt = ctx.interactivePrompt
+        else { return }
+        if let reply = AskAnswer.immediateReply(question: question, option: option, prompt: prompt) {
+            aiMonitor.respondToAsk(sessionId: sessionId, answers: reply)
+            return
+        }
+        var picked = askPicks[question] ?? []
+        if question >= 0, question < prompt.questions.count, prompt.questions[question].multiSelect {
+            if picked.contains(option) {
+                picked.remove(option)
+            } else {
+                picked.insert(option)
+            }
+        } else {
+            picked = [option]
+        }
+        askPicks[question] = picked
+    }
+
+    /// Sends the draft — only whole: a question missing from the answers
+    /// would reach Claude unanswered.
+    private func sendAsk(sessionId: String) {
+        guard let session = store.get(sessionId),
+              case let .waitingForApproval(ctx) = session.phase,
+              let prompt = ctx.interactivePrompt,
+              let answers = AskAnswer.answers(picks: askPicks, prompt: prompt)
+        else { return }
+        aiMonitor.respondToAsk(sessionId: sessionId, answers: answers)
     }
 
     private func scroll(at point: CGPoint, deltaY: CGFloat, precise: Bool) -> Bool {

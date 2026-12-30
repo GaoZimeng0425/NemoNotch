@@ -71,7 +71,7 @@ final class CalendarDueMonitor {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(NotchConstants.calendarDueTickInterval))
                 guard let self, !Task.isCancelled else { return }
-                self.tick()
+                tick()
             }
         }
         LogService.info("Calendar due monitor started", category: "CalendarDueMonitor")
@@ -98,14 +98,7 @@ final class CalendarDueMonitor {
         for event in fresh {
             firedKeys.insert(CalendarDueDetector.dedupKey(event))
         }
-        let items = fresh.map { event in
-            CompletionItem(
-                name: event.title.isEmpty
-                    ? String(localized: "calendar.untitled_event")
-                    : event.title,
-                source: .calendar
-            )
-        }
+        let items = fresh.map { CalendarToastCard.item(for: $0) }
         LogService.info("Calendar event(s) due: \(items.map(\.name))", category: "CalendarDueMonitor")
         completionFlash.showCompletionFlash(items: items)
     }

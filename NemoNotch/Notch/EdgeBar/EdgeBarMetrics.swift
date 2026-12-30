@@ -97,6 +97,14 @@ enum EdgeBarMetrics {
         max(minOpenWidth, barWidth - ringLead + nameGap + namesWidth + nameInset)
     }
 
+    /// The names column inside an open body this wide: from the ring's
+    /// name gap to the far inset. Inverse of `openWidth(namesWidth:)`, so on
+    /// the right side a left-aligned column starts at the body's far edge
+    /// plus `nameInset` — every row's text on one line, never past the body.
+    static func namesColumnWidth(openWidth: CGFloat) -> CGFloat {
+        max(0, openWidth - (barWidth - ringLead + nameGap) - nameInset)
+    }
+
     static var maxOpenWidth: CGFloat {
         openWidth(namesWidth: nameMaxWidth)
     }
@@ -231,6 +239,14 @@ enum EdgeBarMetrics {
         return max(gutter, min(level, lowest))
     }
 
+    /// The card's top for a target at `level` down the bar (the usage
+    /// block's sections): level with it, pushed up only as far as it must
+    /// to stay whole inside the canvas.
+    static func cardTop(level: CGFloat, height: CGFloat, barTop: CGFloat, canvasHeight: CGFloat) -> CGFloat {
+        let lowest = canvasHeight - height - gutter
+        return max(gutter, min(barTop + level - cardLead, lowest))
+    }
+
     // MARK: Hit-testing (bar coordinates: x from the edge, y from the bar's top)
 
     /// The row under a point while open; `nil` over the head, the summary,
@@ -272,6 +288,10 @@ enum EdgeBarMotion {
     static let pressFeedback: TimeInterval = 0.12
     /// The usage refresh waits out the opening's curve.
     static let usageRefreshDelay: TimeInterval = 0.3
+    /// The bar's fold waits out a card's removal by at least this long — an
+    /// acknowledged card leaves the screen first, the bar folds after it,
+    /// never alongside it (see `EdgeBarAutoCard.closePlan`).
+    static let cardRemovalHold: TimeInterval = 0.2
     /// Seconds between beats (a waiting ring's wave).
     static let beatInterval: TimeInterval = 3
 
@@ -301,9 +321,6 @@ enum EdgeBarMotion {
                 .animation(cardOut)
         )
     }
-
-    /// Docking, undocking: one form gives way to the other where it is.
-    static let form = Animation.easeOut(duration: 0.16)
 }
 
 /// The side, for layout: everything anchored on the left in the docked-left

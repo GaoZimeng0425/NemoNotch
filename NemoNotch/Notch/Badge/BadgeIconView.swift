@@ -10,9 +10,7 @@ enum BadgeRenderStyle {
 struct BadgeIconView: View {
     let item: BadgeItem
     let style: BadgeRenderStyle
-    let notificationService: NotificationService
     let mediaService: MediaService
-    let pomodoroService: PomodoroTimerService
     /// Cross-state morph namespace, consumed only by the media coin —
     /// see `NotchConstants.mediaVinylMorphID`. nil → no morph.
     var morphNamespace: Namespace.ID?
@@ -20,8 +18,6 @@ struct BadgeIconView: View {
     var body: some View {
         let _ = PerfProbe.hit("BadgeIconView.body")
         switch item {
-        case let .notification(bundleID, count):
-            notificationBadge(bundleID: bundleID, count: count)
         case .media:
             mediaBadge
         case let .ai(source, status, tool, waitingApproval, _):
@@ -30,42 +26,6 @@ struct BadgeIconView: View {
             agentsBadge(state: state, emoji: emoji)
         case .calendar:
             calendarBadge
-        case let .pomodoro(phase):
-            pomodoroBadge(phase: phase)
-        }
-    }
-
-    // MARK: - Notification
-
-    @ViewBuilder
-    private func notificationBadge(bundleID: String, count: Int) -> some View {
-        switch style {
-        case .compactLeft:
-            if let data = notificationService.badges[bundleID] {
-                ZStack(alignment: .bottomTrailing) {
-                    Image(nsImage: data.icon)
-                        .resizable()
-                        .frame(width: 16, height: 16)
-                    if count > 0 {
-                        Text("\(count)")
-                            .font(.system(size: 7, weight: .bold, design: .rounded))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 2)
-                            .padding(.vertical, 0.5)
-                            .background(.red)
-                            .clipShape(Capsule())
-                    } else {
-                        Circle()
-                            .fill(.red)
-                            .frame(width: 6, height: 6)
-                    }
-                }
-            }
-        case .compactRight:
-            Image(systemName: "bell.fill")
-                .foregroundStyle(.red.opacity(0.9))
-                .frame(width: 14, height: 14)
-                .modifier(PulseModifier(isActive: true))
         }
     }
 
@@ -202,41 +162,6 @@ struct BadgeIconView: View {
                 .frame(width: 14, height: 14)
         }
     }
-
-    // MARK: - Pomodoro
-
-    @ViewBuilder
-    private func pomodoroBadge(phase: PomodoroPhase) -> some View {
-        switch style {
-        case .compactLeft:
-            Text("🍅")
-                .font(.system(size: 14))
-                .opacity(emojiOpacity)
-                .modifier(PomodoroPulseModifier(token: pomodoroService.pulseToken))
-        case .compactRight:
-            PomodoroPieView(
-                remainingFraction: pomodoroService.remainingFraction,
-                phase: phase,
-                style: .badge
-            )
-            .opacity(piePausedOpacity)
-            .modifier(PomodoroPulseModifier(token: pomodoroService.pulseToken))
-        }
-    }
-
-    private var emojiOpacity: Double {
-        if case .paused = pomodoroService.state {
-            return 0.55
-        }
-        return 1.0
-    }
-
-    private var piePausedOpacity: Double {
-        if case .paused = pomodoroService.state {
-            return 0.7
-        }
-        return 1.0
-    }
 }
 
 // MARK: - CompactBadgesView
@@ -252,9 +177,7 @@ struct CompactBadgesView: View {
     /// spacer is exactly this wide so the left/right coins sit just outside it.
     let notchCoreWidth: CGFloat
     let onBadgeTap: (BadgeItem) -> Void
-    let notificationService: NotificationService
     let mediaService: MediaService
-    let pomodoroService: PomodoroTimerService
     /// Forwarded to the media coin for the vinyl morph —
     /// see `NotchConstants.mediaVinylMorphID`.
     var morphNamespace: Namespace.ID?
@@ -323,9 +246,7 @@ struct CompactBadgesView: View {
                 Button { primary.map(onBadgeTap) } label: {
                     BadgeIconView(
                         item: group.representative, style: .compactLeft,
-                        notificationService: notificationService,
                         mediaService: mediaService,
-                        pomodoroService: pomodoroService,
                         morphNamespace: morphNamespace
                     )
                     .coinBackground()
@@ -361,9 +282,7 @@ struct CompactBadgesView: View {
                     } else {
                         BadgeIconView(
                             item: group.representative, style: .compactRight,
-                            notificationService: notificationService,
-                            mediaService: mediaService,
-                            pomodoroService: pomodoroService
+                            mediaService: mediaService
                         )
                         .coinBackground()
                     }
@@ -419,27 +338,5 @@ private struct BadgeCountChip: View {
             .padding(.vertical, fontSize < 9 ? 0.5 : 1)
             .background(NotchTheme.accent)
             .clipShape(Capsule())
-    }
-}
-
-// MARK: - PomodoroPulseModifier
-
-private struct PomodoroPulseModifier: ViewModifier {
-    let token: UUID
-    @State private var opacity: Double = 1.0
-
-    func body(content: Content) -> some View {
-        content
-            .opacity(opacity)
-            .onChange(of: token) { _, _ in
-                withAnimation(.easeInOut(duration: 0.15).repeatCount(4, autoreverses: true)) {
-                    opacity = 0.3
-                }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-                    withAnimation(.easeInOut(duration: 0.1)) {
-                        opacity = 1.0
-                    }
-                }
-            }
     }
 }

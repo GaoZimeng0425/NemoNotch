@@ -1,0 +1,21 @@
+#!/bin/sh
+# 提交前检查。由 .git/hooks 里的转发壳调用,始终跑主检出里的这一份,不存在副本过期。
+# 应急:git commit --no-verify(AI 不许用,见 ai/guard.sh)。
+set -u
+kit=$1
+[ -f "$kit/../kit.conf" ] && . "$kit/../kit.conf"
+root=$(git rev-parse --show-toplevel)
+branch=$(git symbolic-ref --short HEAD 2>/dev/null)
+stop() { echo "✋ $*" >&2; exit 1; }
+merging=0; [ -f "$(git rev-parse --git-path MERGE_HEAD)" ] && merging=1
+
+if [ $merging = 0 ] && git rev-parse -q --verify HEAD >/dev/null; then
+  for p in ${KIT_PROTECTED-main master}; do
+    [ "$branch" = "$p" ] && stop "不直接提交到 $p,先开分支"
+  done
+  primary=$(git worktree list --porcelain | sed -n 's/^worktree //p' | head -n 1)
+  [ "${KIT_WORKTREE_ONLY:-0}" = 1 ] && [ "$root" = "$primary" ] && stop "不在主检出提交,先开 worktree"
+fi
+
+sh "$kit/secrets.sh" || exit 1
+[ $merging = 1 ] || sh "$kit/lint.sh" staged "$root" || exit 1

@@ -236,7 +236,11 @@ enum GeminiConversationParser: ConversationParserProtocol {
         )
     }
 
-    private static func parseGeminiMessageLine(_ json: [String: Any], result: inout IncrementalResult, fallbackID: String) -> ChatMessage? {
+    private static func parseGeminiMessageLine(
+        _ json: [String: Any],
+        result: inout IncrementalResult,
+        fallbackID: String
+    ) -> ChatMessage? {
         let content = extractTextFromLine(json)
 
         if let tokens = json["tokens"] as? [String: Any] {
@@ -250,8 +254,9 @@ enum GeminiConversationParser: ConversationParserProtocol {
             result.cachedTokens += cached
             result.thoughtTokens += thoughts
 
-            // Current context size for progress bar
-            result.lastContextTokens = input + cached
+            // Current context size for progress bar. `input` is Gemini's
+            // promptTokenCount, which already includes the cached part.
+            result.lastContextTokens = input
         }
         if let model = json["model"] as? String {
             result.common.lastModel = model
@@ -321,7 +326,9 @@ enum GeminiConversationParser: ConversationParserProtocol {
     }
 
     private static func extractTextFromLine(_ json: [String: Any]) -> String {
-        if let contentStr = json["content"] as? String { return contentStr }
+        if let contentStr = json["content"] as? String {
+            return contentStr
+        }
         if let contentArr = json["content"] as? [[String: Any]] {
             return contentArr.compactMap { $0["text"] as? String }.joined(separator: "\n")
         }
@@ -404,10 +411,13 @@ enum GeminiConversationParser: ConversationParserProtocol {
                     toolTokens += tool
                     totalTokens += total
 
-                    lastContextTokens = input + cached
+                    // promptTokenCount already includes the cached part.
+                    lastContextTokens = input
                 }
 
-                if let model = msg.model { lastModel = model }
+                if let model = msg.model {
+                    lastModel = model
+                }
 
                 if let toolCalls = msg.toolCalls {
                     for tc in toolCalls {

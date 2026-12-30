@@ -17,6 +17,12 @@ protocol AIProvider: AnyObject, Observable {
     func respondToPermission(sessionId: String, approved: Bool)
 }
 
+extension AIProvider {
+    /// Answering an AskUserQuestion from the notch: only Claude's
+    /// PermissionRequest protocol carries it (allow + updatedInput).
+    func respondToAsk(sessionId: String, originalInput: String, answers: [String: String]) {}
+}
+
 struct AISessionState: Identifiable {
     let id: String
     /// Mutable so an explicit per-event `cli_source` can correct a session that
@@ -44,6 +50,11 @@ struct AISessionState: Identifiable {
     var lastMessage: String?
     var lastEventName: String?
     var isPreToolUse = false
+    /// The turn's latest main-line assistant entry was a terminal API error
+    /// (rate limit / stream death): a Stop while this is true reports
+    /// `apiError` instead of a green turnDone. A retry that succeeds clears
+    /// it; `beginTurn()` resets it.
+    var hitApiError = false
     var sessionStart: Date
     var lastEventTime: Date
     var firstUserMessage: String?
@@ -54,8 +65,18 @@ struct AISessionState: Identifiable {
     var thoughtTokens: Int = 0
     var cacheReadTokens: Int = 0
     var cacheCreationTokens: Int = 0
-    var lastContextTokens: Int = 0
-    var model: String?
+    var lastContextTokens: Int = 0 {
+        didSet { noteContextWindow() }
+    }
+
+    var model: String? {
+        didSet { noteContextWindow() }
+    }
+
+    /// The model this session was seen running with more than its listed
+    /// window (so with 1M). Kept after its context falls back — a `/compact`
+    /// shrinks the prompt, not the window.
+    private(set) var upgradedContextModel: String?
     /// Host terminal/IDE app of the session, resolved from the hook's
     /// `cli_pid` by walking the process tree up to the first GUI app
     /// (`AppActivator.recordHost`). Bundle id is cached alongside to detect
@@ -126,14 +147,30 @@ struct AISessionState: Identifiable {
         cacheReadTokens + cacheCreationTokens
     }
 
+    /// The window the latest call ran in (a Claude session seen past its
+    /// listed window ran with 1M).
+    var contextLimit: Int {
+        let model = model ?? ""
+        if upgradedContextModel == model {
+            return max(ModelContextWindow.limit(for: model), ModelContextWindow.claudeOneMillion)
+        }
+        return ModelContextWindow.limit(for: model, observed: lastContextTokens)
+    }
+
+    private mutating func noteContextWindow() {
+        let model = model ?? ""
+        if ModelContextWindow.limit(for: model, observed: lastContextTokens) > ModelContextWindow.limit(for: model) {
+            upgradedContextModel = model
+        }
+    }
+
     var contextPercent: Double {
         guard lastContextTokens > 0 else { return 0 }
-        let limit = ModelContextWindow.limit(for: model ?? "")
-        return min(Double(lastContextTokens) / Double(limit), 1.0)
+        return min(Double(lastContextTokens) / Double(contextLimit), 1.0)
     }
 
     var contextLimitDisplay: String {
-        let limit = ModelContextWindow.limit(for: model ?? "")
+        let limit = contextLimit
         if limit >= 1_000_000 {
             return String(format: "%.0fM", Double(limit) / 1_000_000)
         }
@@ -242,11 +279,20 @@ enum ClaudeStatus: Equatable {
 }
 
 extension AISessionState {
+    /// The reminder kind while the session is parked on the user; nil
+    /// otherwise. The approval context's tool name picks the flavor
+    /// (question / plan review / permission click).
+    var attentionKind: ReminderKind? {
+        guard case let .waitingForApproval(ctx) = phase else { return nil }
+        return ReminderKind.attentionKind(forToolName: ctx.toolName)
+    }
+
     /// A new prompt starts a turn: its tools are counted afresh.
     mutating func beginTurn() {
         turnToolCount = 0
         lastToolName = nil
         lastToolSubject = nil
+        hitApiError = false
     }
 
     /// A `PreToolUse`: the turn's newest tool, and one more counted.

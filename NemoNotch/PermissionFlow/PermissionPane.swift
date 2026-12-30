@@ -27,19 +27,17 @@ enum PermissionPane {
     /// Deep link that opens this pane in System Settings.
     ///
     /// `com.apple.preference.security` + `Privacy_*` is the anchor form that
-    /// works from Ventura through Tahoe (matches what NotificationService
-    /// already used for Accessibility).
+    /// works from Ventura through Tahoe.
     var settingsURL: URL {
-        let anchor: String
-        switch self {
-        case .accessibility: anchor = "Privacy_Accessibility"
-        case .fullDiskAccess: anchor = "Privacy_AllFiles"
-        case .inputMonitoring: anchor = "Privacy_ListenEvent"
-        case .screenRecording: anchor = "Privacy_ScreenCapture"
-        case .appManagement: anchor = "Privacy_AppBundles"
-        case .developerTools: anchor = "Privacy_DevTools"
-        case .bluetooth: anchor = "Privacy_Bluetooth"
-        case .mediaAppleMusic: anchor = "Privacy_Media"
+        let anchor = switch self {
+        case .accessibility: "Privacy_Accessibility"
+        case .fullDiskAccess: "Privacy_AllFiles"
+        case .inputMonitoring: "Privacy_ListenEvent"
+        case .screenRecording: "Privacy_ScreenCapture"
+        case .appManagement: "Privacy_AppBundles"
+        case .developerTools: "Privacy_DevTools"
+        case .bluetooth: "Privacy_Bluetooth"
+        case .mediaAppleMusic: "Privacy_Media"
         }
         return URL(string: "x-apple.systempreferences:com.apple.preference.security?\(anchor)")!
     }
@@ -55,8 +53,7 @@ enum PermissionPane {
             // Plain `AXIsProcessTrusted()` rather than
             // `AXIsProcessTrustedWithOptions`: the `kAXTrustedCheckOptionPrompt`
             // global is a C mutable variable and is rejected as unsafe shared
-            // state under Swift 6 strict concurrency. This also matches what
-            // NotificationService already polls with.
+            // state under Swift 6 strict concurrency. Silent preflight check.
             return { AXIsProcessTrusted() }
         case .screenRecording:
             return { CGPreflightScreenCaptureAccess() }

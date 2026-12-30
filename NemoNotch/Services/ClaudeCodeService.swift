@@ -76,6 +76,25 @@ final class ClaudeProvider: AIProvider {
         recordTimer = timer
     }
 
+    /// Toggle-off counterpart: stop the 3s record poll. An in-flight scan's
+    /// late result is still applied — the record path itself never ends
+    /// sessions on negative evidence, so one stale apply is harmless.
+    func stopRecordPolling() {
+        recordTimer?.invalidate()
+        recordTimer = nil
+    }
+
+    /// Toggle-off for the whole discovery side: stop the record poll AND the
+    /// transcript watchers. A live watcher would resurrect the removed
+    /// sessions straight from disk — its callbacks bypass the router gate.
+    func stopDiscovery() {
+        stopRecordPolling()
+        for session in store.sessions(for: .claude) {
+            watcherManager.stopWatching(sessionId: session.id)
+            agentWatcherManager.stopAll(sessionId: session.id)
+        }
+    }
+
     private func pollRecords() {
         guard !recordScanInFlight else { return }
         recordScanInFlight = true
@@ -217,16 +236,18 @@ final class ClaudeProvider: AIProvider {
                 if let model = result.lastModel {
                     session.model = model
                 }
+                if let apiError = result.lastAssistantApiError {
+                    session.hitApiError = apiError
+                }
                 if let branch = result.lastGitBranch {
                     session.gitBranch = branch
                 }
 
-                let userMessages = result.messages.filter { $0.role == .user }
-                if let first = userMessages.first {
-                    session.firstUserMessage = String(first.content.prefix(80))
+                if session.firstUserMessage == nil, let first = UserPrompt.first(in: result.messages) {
+                    session.firstUserMessage = first
                 }
-                if let last = userMessages.last {
-                    session.lastUserMessage = String(last.content.prefix(80))
+                if let last = UserPrompt.last(in: result.messages) {
+                    session.lastUserMessage = last
                 }
 
                 session.phase = .idle
@@ -257,6 +278,13 @@ final class ClaudeProvider: AIProvider {
 
     func respondToPermission(sessionId: String, approved: Bool) {
         hookServer?.respondToPermission(sessionId: sessionId, approved: approved)
+        store.mutate(sessionId) { session in
+            session.phase = session.phase.transition(to: .processing)
+        }
+    }
+
+    func respondToAsk(sessionId: String, originalInput: String, answers: [String: String]) {
+        hookServer?.respondToAsk(sessionId: sessionId, originalInput: originalInput, answers: answers)
         store.mutate(sessionId) { session in
             session.phase = session.phase.transition(to: .processing)
         }
@@ -500,16 +528,18 @@ final class ClaudeProvider: AIProvider {
                 if let model = result.lastModel {
                     session.model = model
                 }
+                if let apiError = result.lastAssistantApiError {
+                    session.hitApiError = apiError
+                }
                 if let branch = result.lastGitBranch {
                     session.gitBranch = branch
                 }
 
-                let userMessages = result.messages.filter { $0.role == .user }
-                if let first = userMessages.first, session.firstUserMessage == nil {
-                    session.firstUserMessage = String(first.content.prefix(80))
+                if session.firstUserMessage == nil, let first = UserPrompt.first(in: result.messages) {
+                    session.firstUserMessage = first
                 }
-                if let last = userMessages.last {
-                    session.lastUserMessage = String(last.content.prefix(80))
+                if let last = UserPrompt.last(in: result.messages) {
+                    session.lastUserMessage = last
                 }
             }
 
@@ -554,16 +584,12 @@ final class ClaudeProvider: AIProvider {
         // A record-backed session lives as long as its process; its record's
         // status (`applyRecords`) is what corrects a stale phase.
         for session in store.sessions(for: .claude)
-            where session.lastEventTime < demoteCutoff && !session.recordStatusKnown {
-            // Demote ANY active phase, not just .waitingForInput — an aborted or
-            // Stop-missed session stuck in .processing would otherwise spin for
-            // up to 30 min (removeStaleThreshold).
-            if case .idle = session.phase {
-                continue
-            }
-            if case .ended = session.phase {
-                continue
-            }
+            where session.lastEventTime < demoteCutoff {
+            guard StaleDemotion.shouldDemote(
+                phase: session.phase,
+                isPreToolUse: session.isPreToolUse,
+                recordStatusKnown: session.recordStatusKnown
+            ) else { continue }
             store.mutate(session.id) { s in
                 s.phase = s.phase.transition(to: .idle)
                 s.currentTool = nil

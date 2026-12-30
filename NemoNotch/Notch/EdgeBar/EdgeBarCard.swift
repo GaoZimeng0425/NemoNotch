@@ -12,24 +12,48 @@ struct EdgeBarCardLayer: View {
         EdgeBarCardLayout(
             side: bar.side,
             slot: bar.cardSlot,
+            level: bar.cardLevel,
             offset: bar.scrollOffset,
             barTop: bar.barTop,
             canvasHeight: bar.canvasHeight
         ) {
-            if bar.isOpen, let id = bar.selectedRow,
-               let row = bar.content.rows.first(where: { $0.id == id }),
-               let session = bar.session(id) {
-                EdgeBarCard(row: row, session: session)
+            if bar.isOpen, let id = bar.selectedRow {
+                // One container for every card: it comes and goes only when
+                // the selection does, so a session card giving way to a usage
+                // card (a branch swap inside) never reports the card gone —
+                // that cleared the card's hover rect and folded the bar.
+                ZStack(alignment: bar.side.topAlignment) { card(id) }
                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { rect in
                         bar.cardFrameChanged(rect)
                     }
                     .onDisappear { bar.cardFrameChanged(nil) }
+                    // A drag closes the bar inside a no-animation transaction
+                    // (`EdgeBarController.instant`), which suppresses this
+                    // transition's own fade — the card goes at once.
                     .transition(EdgeBarMotion.cardTransition(bar.side))
             }
         }
         // Beside the open body, on its open side.
         .padding(bar.side.edge, bar.anchorInset + bar.openWidth + EdgeBarMetrics.cardGap)
         .animation(EdgeBarMotion.length, value: bar.cardSlot)
+        .animation(EdgeBarMotion.length, value: bar.cardLevel)
+    }
+
+    /// A pending quota alert's card, a usage section's, or a session's; a
+    /// swap between them cross-fades inside the container.
+    @ViewBuilder private func card(_ id: String) -> some View {
+        if let alert = bar.alert(ofCardID: id) {
+            EdgeBarAlertCard(alert: alert)
+                .transition(EdgeBarMotion.cardTransition(bar.side))
+        } else if let provider = EdgeBarUsage.provider(ofCardID: id) {
+            if let detail = bar.usageDetail(provider) {
+                EdgeBarUsageCard(detail: detail)
+                    .transition(EdgeBarMotion.cardTransition(bar.side))
+            }
+        } else if let row = bar.content.rows.first(where: { $0.id == id }), let session = bar.session(id) {
+            EdgeBarCard(row: row, session: session)
+                .transition(EdgeBarMotion.cardTransition(bar.side))
+        }
     }
 }
 
@@ -39,6 +63,8 @@ struct EdgeBarCardLayer: View {
 struct EdgeBarCardLayout: Layout {
     let side: EdgeBarSide
     let slot: Int
+    /// A usage section's top, when its card is the one placed.
+    let level: CGFloat?
     let offset: CGFloat
     let barTop: CGFloat
     let canvasHeight: CGFloat
@@ -50,10 +76,14 @@ struct EdgeBarCardLayout: Layout {
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         for card in subviews {
             let size = card.sizeThatFits(ProposedViewSize(width: EdgeBarMetrics.cardWidth, height: nil))
-            let top = EdgeBarMetrics.cardTop(
-                slot: slot, offset: offset, height: size.height,
-                barTop: barTop, canvasHeight: canvasHeight
-            )
+            let top = if let level {
+                EdgeBarMetrics.cardTop(level: level, height: size.height, barTop: barTop, canvasHeight: canvasHeight)
+            } else {
+                EdgeBarMetrics.cardTop(
+                    slot: slot, offset: offset, height: size.height,
+                    barTop: barTop, canvasHeight: canvasHeight
+                )
+            }
             card.place(
                 at: CGPoint(x: side == .left ? bounds.minX : bounds.maxX, y: bounds.minY + top),
                 anchor: side == .left ? .topLeading : .topTrailing,
@@ -89,14 +119,22 @@ struct EdgeBarCard: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Self.corner, style: .continuous)
         let content = body_
+        // A multi-choice ask carries its own way to the terminal; the
+        // bottom Go button would say the same thing twice.
+        let goStandsDown = content.asksToChoose
         VStack(alignment: .leading, spacing: 0) {
             identity
                 .padding(.horizontal, Self.padding)
             status
                 .padding(.horizontal, Self.padding)
                 .padding(.top, Self.blockGap)
+            if let context = row.context {
+                contextLine(context)
+                    .padding(.horizontal, Self.padding)
+                    .padding(.top, 10)
+            }
             section(content)
-            if row.hasHost {
+            if row.hasHost, !goStandsDown {
                 goButton
                     .padding(.horizontal, Self.padding)
                     .padding(.top, Self.actionGap)
@@ -104,7 +142,7 @@ struct EdgeBarCard: View {
         }
         .padding(.top, Self.padding)
         // A section ends the card when nothing follows it: it runs to the foot.
-        .padding(.bottom, row.hasHost || !Self.isSection(content) ? Self.padding : 0)
+        .padding(.bottom, (row.hasHost && !goStandsDown) || !Self.isSection(content) ? Self.padding : 0)
         .frame(width: EdgeBarMetrics.cardWidth, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
         .background(Self.ground)
@@ -183,32 +221,74 @@ struct EdgeBarCard: View {
         }
     }
 
+    /// "Context ▬▬▭▭ 161K / 1M · 16%", the model under it: the latest
+    /// call's prompt against the window it ran in.
+    private func contextLine(_ context: EdgeBarContext) -> some View {
+        let tint = context.isHot ? EdgeBarPalette.amber : EdgeBarPalette.textPrimary
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 8) {
+                Text("edge_bar.context")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Self.secondary)
+                    .lineLimit(1)
+                    .fixedSize()
+                Capsule()
+                    .fill(Color.white.opacity(0.12))
+                    .frame(height: 4)
+                    .overlay(alignment: .leading) {
+                        GeometryReader { geo in
+                            Capsule()
+                                .fill(tint.opacity(context.isHot ? 1 : 0.7))
+                                .frame(width: max(geo.size.width * context.fraction, 4))
+                        }
+                    }
+                Text(verbatim: "\(context.amountText) · \(context.percentText)")
+                    .font(Font(NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)))
+                    .foregroundStyle(context.isHot ? EdgeBarPalette.amber : EdgeBarPalette.textPrimary.opacity(0.85))
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+            if let model = session.displayModel {
+                Text(verbatim: model)
+                    .font(.system(size: 10))
+                    .foregroundStyle(Self.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+        }
+    }
+
     @ViewBuilder
     private func section(_ content: EdgeBarCardModel.Body) -> some View {
         switch content {
-        case let .approval(tool, input):
+        case let .approval(tool, input, prompt):
             sectionGround(ask: true, gap: 10) {
-                sectionTitle(tool)
-                if !input.isEmpty {
-                    ScrollView {
-                        Text(verbatim: input)
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(EdgeBarPalette.textPrimary)
-                            .lineSpacing(2)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 8)
+                if let prompt {
+                    promptBody(prompt)
+                } else {
+                    sectionTitle(tool)
+                    if !input.isEmpty {
+                        ScrollView {
+                            Text(verbatim: input)
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(EdgeBarPalette.textPrimary)
+                                .lineSpacing(2)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 8)
+                        }
+                        .scrollIndicators(.never)
+                        .frame(maxHeight: 92)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Color.black.opacity(0.35)))
                     }
-                    .scrollIndicators(.never)
-                    .frame(maxHeight: 92)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.black.opacity(0.35)))
+                    HStack(spacing: 8) {
+                        cardButton(.deny, title: String(localized: "edge_bar.deny"), loud: false)
+                        cardButton(.allow, title: String(localized: "edge_bar.allow"), loud: true)
+                    }
+                    .padding(.top, 2)
                 }
-                HStack(spacing: 8) {
-                    cardButton(.deny, title: String(localized: "edge_bar.deny"), loud: false)
-                    cardButton(.allow, title: String(localized: "edge_bar.allow"), loud: true)
-                }
-                .padding(.top, 2)
             }
             .padding(.top, Self.sectionGap)
         case let .tool(name, subject):
@@ -256,6 +336,110 @@ struct EdgeBarCard: View {
         .background(ask ? EdgeBarPalette.amber.opacity(0.07) : Color.white.opacity(0.04))
     }
 
+    /// A multi-choice ask, answered here: one single-select question with a
+    /// press on its option; ticks and Send for anything with more to it
+    /// (multi-select, or several questions answered together). The answer
+    /// rides the permission response as `updatedInput.answers`; Deny stays
+    /// — telling Claude to go on without asking.
+    private func promptBody(_ prompt: InteractivePrompt) -> some View {
+        let needsDraft = prompt.questions.count > 1 || prompt.questions.contains { $0.multiSelect }
+        return VStack(alignment: .leading, spacing: 10) {
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(Array(prompt.questions.enumerated()), id: \.offset) { q, question in
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(verbatim: question.text)
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(EdgeBarPalette.textPrimary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text(question.multiSelect ? "edge_bar.pick_any" : "edge_bar.pick_one")
+                                .font(.system(size: 9))
+                                .foregroundStyle(Self.secondary)
+                            ForEach(Array(question.choices.enumerated()), id: \.offset) { o, choice in
+                                optionRow(
+                                    .pick(q, o),
+                                    choice: choice,
+                                    picked: bar.askPicks[q]?.contains(o) == true
+                                )
+                            }
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(maxHeight: 168)
+            .fixedSize(horizontal: false, vertical: true)
+            if needsDraft {
+                HStack(spacing: 8) {
+                    cardButton(.deny, title: String(localized: "edge_bar.deny"), loud: false)
+                    cardButton(
+                        .send,
+                        title: String(localized: "edge_bar.send"),
+                        loud: AskAnswer.isComplete(picks: bar.askPicks, prompt: prompt)
+                    )
+                }
+                .padding(.top, 2)
+            } else {
+                HStack(spacing: 8) {
+                    cardButton(.deny, title: String(localized: "edge_bar.deny"), loud: false)
+                    if row.hasHost {
+                        cardButton(.jump, title: String(localized: "edge_bar.answer"), loud: false)
+                    }
+                }
+                .padding(.top, 2)
+            }
+        }
+    }
+
+    /// One option, the whole row the press: label with its description,
+    /// picked shown as a filled dot before the label.
+    private func optionRow(
+        _ button: EdgeBarController.CardButton,
+        choice: InteractivePrompt.Choice,
+        picked: Bool
+    ) -> some View {
+        let hovered = bar.hoveredButton == button
+        let pressed = bar.pressedButton == button
+        return HStack(spacing: 7) {
+            ZStack {
+                Circle()
+                    .strokeBorder(picked ? EdgeBarPalette.amber : Color.white.opacity(0.35), lineWidth: 1)
+                    .frame(width: 11, height: 11)
+                if picked {
+                    Circle()
+                        .fill(EdgeBarPalette.amber)
+                        .frame(width: 5, height: 5)
+                }
+            }
+            Text(verbatim: choice.label)
+                .font(.system(size: 11, weight: picked ? .semibold : .medium))
+                .foregroundStyle(EdgeBarPalette.textPrimary.opacity(picked ? 1 : 0.9))
+            if let detail = choice.detail, !detail.isEmpty {
+                Text(verbatim: detail)
+                    .font(.system(size: 10))
+                    .foregroundStyle(Self.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+            .fill(Color.white.opacity(hovered ? 0.10 : 0.03)))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(
+                    picked ? EdgeBarPalette.amber.opacity(0.6) : Color.white.opacity(hovered ? 0.25 : 0.10),
+                    lineWidth: 1
+                )
+        )
+        .scaleEffect(pressed ? 0.98 : 1)
+        .animation(.easeOut(duration: 0.08), value: hovered)
+        .reportingFrame(button, to: bar)
+    }
+
     private func sectionTitle(_ text: String) -> some View {
         Text(verbatim: text)
             .font(.system(size: 11, weight: .semibold))
@@ -298,7 +482,14 @@ struct EdgeBarCard: View {
             .frame(height: 32)
             .background(RoundedRectangle(cornerRadius: 9, style: .continuous)
                 .fill(loud ? EdgeBarPalette.amber.opacity(hovered ? 1 : 0.9) : Color.white
-                    .opacity(hovered ? 0.16 : 0.10)))
+                    .opacity(hovered ? 0.20 : 0.14)))
+            // The quiet button gets an outline: on the card's near-black a
+            // fill alone read as nothing next to the loud one, and Deny
+            // looked like it was not offered at all.
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .strokeBorder(loud ? Color.clear : Color.white.opacity(hovered ? 0.45 : 0.32), lineWidth: 1)
+            )
             .scaleEffect(pressed ? 0.96 : 1)
             .animation(.easeOut(duration: 0.1), value: hovered)
             .animation(.easeOut(duration: 0.08), value: pressed)
@@ -306,7 +497,7 @@ struct EdgeBarCard: View {
     }
 }
 
-private extension View {
+extension View {
     /// A drawn button's rectangle for the controller's geometry-routed click;
     /// cleared when it goes.
     func reportingFrame(_ button: EdgeBarController.CardButton, to bar: EdgeBarController) -> some View {

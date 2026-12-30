@@ -5,17 +5,39 @@ import SwiftUI
 /// via `.activates`.
 struct UsageQuotaCardView: View {
     @Environment(UsageQuotaService.self) private var service
-    @Environment(AppSettings.self) private var appSettings
 
-    /// Providers to show: Claude when enabled, Codex when a credential exists, Gemini when enabled and a credential
-    /// exists.
-    private var visibleProviders: [QuotaProvider] {
+    /// Data presence drives visibility — the monitoring toggle does not:
+    /// usage quotas are a billing fact and stay visible with monitoring off
+    /// (Codex has always worked this way).
+    static func visibleProviders(
+        hasClaudeSnapshot: Bool,
+        hasCodexCredential: Bool,
+        hasGeminiCredential: Bool,
+        hasZcodeCredential: Bool
+    ) -> [QuotaProvider] {
         var result: [QuotaProvider] = []
-        if appSettings.claudeEnabled { result.append(.claude) }
-        if service.hasCodexCredential { result.append(.codex) }
-        if appSettings.geminiEnabled, service.hasGeminiCredential { result.append(.gemini) }
-        if appSettings.zcodeEnabled, service.hasZcodeCredential { result.append(.zcode) }
+        if hasClaudeSnapshot {
+            result.append(.claude)
+        }
+        if hasCodexCredential {
+            result.append(.codex)
+        }
+        if hasGeminiCredential {
+            result.append(.gemini)
+        }
+        if hasZcodeCredential {
+            result.append(.zcode)
+        }
         return result
+    }
+
+    private var visibleProviders: [QuotaProvider] {
+        Self.visibleProviders(
+            hasClaudeSnapshot: service.hasClaudeSnapshot,
+            hasCodexCredential: service.hasCodexCredential,
+            hasGeminiCredential: service.hasGeminiCredential,
+            hasZcodeCredential: service.hasZcodeCredential
+        )
     }
 
     var body: some View {
@@ -24,7 +46,7 @@ struct UsageQuotaCardView: View {
             ForEach(visibleProviders, id: \.self) { provider in
                 providerSection(provider)
             }
-            if appSettings.zcodeEnabled, service.quotas[.zcode] == nil, let stats = service.zcodeUsage {
+            if service.quotas[.zcode] == nil, let stats = service.zcodeUsage {
                 zcodeSection(stats)
             }
         }
@@ -185,8 +207,12 @@ struct UsageQuotaCardView: View {
     }
 
     private func color(for utilization: Double) -> Color {
-        if utilization >= 90 { return .red }
-        if utilization >= 70 { return .orange }
+        if utilization >= 90 {
+            return .red
+        }
+        if utilization >= 70 {
+            return .orange
+        }
         return .green
     }
 
@@ -198,6 +224,8 @@ struct UsageQuotaCardView: View {
         case .notFound: return "quota.status.not_logged_in"
         case .parseError: return "quota.status.error"
         case .needsAuthorization: return "quota.status.needs_authorization"
+        case .snapshotMissing: return "quota.status.snapshot_missing"
+        case .snapshotStale: return "quota.status.snapshot_stale"
         }
     }
 }
@@ -219,13 +247,38 @@ struct UsageQuotaCompactView: View {
 
     /// Providers to surface: Claude when enabled, Codex when a credential exists, Gemini when enabled and a credential
     /// exists.
-    private var visibleProviders: [QuotaProvider] {
+    /// Data presence drives visibility — the monitoring toggle does not:
+    /// usage quotas are a billing fact and stay visible with monitoring off
+    /// (Codex has always worked this way).
+    static func visibleProviders(
+        hasClaudeSnapshot: Bool,
+        hasCodexCredential: Bool,
+        hasGeminiCredential: Bool,
+        hasZcodeCredential: Bool
+    ) -> [QuotaProvider] {
         var result: [QuotaProvider] = []
-        if appSettings.claudeEnabled { result.append(.claude) }
-        if service.hasCodexCredential { result.append(.codex) }
-        if appSettings.geminiEnabled, service.hasGeminiCredential { result.append(.gemini) }
-        if appSettings.zcodeEnabled, service.hasZcodeCredential { result.append(.zcode) }
+        if hasClaudeSnapshot {
+            result.append(.claude)
+        }
+        if hasCodexCredential {
+            result.append(.codex)
+        }
+        if hasGeminiCredential {
+            result.append(.gemini)
+        }
+        if hasZcodeCredential {
+            result.append(.zcode)
+        }
         return result
+    }
+
+    private var visibleProviders: [QuotaProvider] {
+        Self.visibleProviders(
+            hasClaudeSnapshot: service.hasClaudeSnapshot,
+            hasCodexCredential: service.hasCodexCredential,
+            hasGeminiCredential: service.hasGeminiCredential,
+            hasZcodeCredential: service.hasZcodeCredential
+        )
     }
 
     /// At most two meters. One provider → its primary + secondary tier. Two or
@@ -241,7 +294,7 @@ struct UsageQuotaCompactView: View {
     }
 
     var body: some View {
-        if visibleProviders.isEmpty && zcodeStats == nil {
+        if visibleProviders.isEmpty, zcodeStats == nil {
             EmptyView()
         } else {
             content.activates(service)
@@ -249,7 +302,7 @@ struct UsageQuotaCompactView: View {
     }
 
     private var zcodeStats: ZcodeUsageStats? {
-        appSettings.zcodeEnabled ? service.zcodeUsage : nil
+        service.zcodeUsage
     }
 
     private var content: some View {
@@ -275,6 +328,8 @@ struct UsageQuotaCompactView: View {
                     }
                 }
             }
+            // Equal-height pair with the context card next door (see there).
+            .frame(maxHeight: .infinity, alignment: .top)
             .padding(8)
             .contentShape(Rectangle())
         }
@@ -433,8 +488,12 @@ struct UsageQuotaCompactView: View {
     }
 
     private func color(for utilization: Double) -> Color {
-        if utilization >= 90 { return .red }
-        if utilization >= 70 { return .orange }
+        if utilization >= 90 {
+            return .red
+        }
+        if utilization >= 70 {
+            return .orange
+        }
         return .green
     }
 }
