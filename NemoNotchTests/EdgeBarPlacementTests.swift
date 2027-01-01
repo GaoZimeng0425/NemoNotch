@@ -93,9 +93,15 @@ struct EdgeBarPlacementTests {
     }
 
     @Test func persistsAndMigratesTheLeftOnlyTop() throws {
-        let suite = "EdgeBarPlacementTests.\(UUID().uuidString)"
+        // An absolute path: a plain suite name lands in ~/Library/Preferences, and
+        // removePersistentDomain only empties it, leaving the plist there for good.
+        let suite = FileManager.default.temporaryDirectory
+            .appendingPathComponent("EdgeBarPlacementTests-\(UUID().uuidString)").path
         let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(atPath: suite + ".plist")
+        }
 
         // Nothing saved: the docked-left default.
         #expect(EdgeBarPlacement.load(from: defaults) == .standard)
