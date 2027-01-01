@@ -20,8 +20,10 @@ jobs:
 
     strategy:
       fail-fast: false
+      # arm64 only (2027-01-01): the owner dropped the x86_64 leg after
+      # v0.10.0 — the last release with an x86_64 DMG.
       matrix:
-        arch: [arm64, x86_64]
+        arch: [arm64]
 
     steps:
       - uses: actions/checkout@v4
@@ -78,7 +80,7 @@ jobs:
         with:
           files: build/NemoNotch-${{ matrix.arch }}.dmg
 
-  # Notes are generated once, after both legs have published the release.
+  # Notes are generated once, after every build leg has published the release.
   # Generated in both legs they were appended twice whenever the legs ran
   # one after the other (v0.7.0); generated in one leg they could be lost
   # when the legs overlapped — the release is a draft while its DMG uploads,
