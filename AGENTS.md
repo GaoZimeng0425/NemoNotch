@@ -28,7 +28,7 @@ NemoNotch/
 - 本机无团队证书时 `xcodebuild` 需 ad-hoc 签名参数(`test.sh` 已带):`CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM="" PROVISIONING_PROFILE_SPECIFIER=""`。签名报错会掩盖真实编译错。
 - **本机签名(fail-closed)**:`build.sh` 走 `.kit/sign.sh`,用各 Mac 项目统一的苹果开发证书;没有有效证书就停,**绝不静默回落 ad-hoc**(每次重建换 cdhash,TCC/Keychain 授权会全丢);逃生 `KIT_SIGN_IDENTITY=-`。`.kit/` 的源头在 `macos-playbook/kit`,用那边的 sync 命令更新,不在本仓手改。本机出的 DMG 只给自己用(签名里带个人邮箱);CI 发布 DMG 与 test bundle 刻意保持 ad-hoc。`doc-audit` 断言 build.sh 与本手册都写着 `.kit/sign.sh`。
 - **版本号构建时注入,不存 pbxproj**:pbxproj 的 `MARKETING_VERSION`(1.0)只是本地占位,**别改**;`build.sh` 用最新全局 `vX.Y.Z` tag 覆盖,release workflow 用 pushed tag。
-- Release:改动全部进 main → 打 annotated tag `vX.Y.Z`(打在 PR 合并提交上)→ `git push origin <tag>` → Actions 出双架构 DMG(`build/NemoNotch-<arch>.dmg`)。main 只经 GitHub PR 收 develop(钩子拦本地 merge)。
+- Release:改动全部进 main → 打 annotated tag `vX.Y.Z`(打在 PR 合并提交上)→ `git push origin <tag>` → Actions **只出 arm64 DMG**(`build/NemoNotch-arm64.dmg`;**不编译 x86**——2027-01-01 用户拍板,v0.10.0 是最后一版带 x86_64 DMG 的)。main 只经 GitHub PR 收 develop(钩子拦本地 merge)。
 
 ## Git 流程与门禁
 
