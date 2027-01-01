@@ -42,6 +42,13 @@
   feature 合入 develop 也触发全量归档 + 替换 /Applications + 重启 app(~3 min,用户眼前 app 闪一次),
   二进制零变化。判据与 feat-done 测试门禁同款:merge 区间无 `*.swift`/pbxproj/Resources 改动即跳过并
   打印一行说明。`NEMONOTCH_HOOK_DEBUG=1` 是干跑逃生口,不是机制。
+- [ ] **lint.sh 全仓模式在基线上恒红**(来源:release-arm64-only 评审 P3,2027-01-01)。`sh scripts/lint.sh`
+  不带 `--staged` 时 develop 基线就 exit 1——预存 SwiftFormat 格式漂移(同日实测 `swiftformat --lint .`:
+  11/272 文件要格式化)+ ~27 条 SwiftLint warning。review prompt 要求评审「必须亲跑 lint.sh 引退出码」,
+  纯 CI/文档分支(diff 零 `.swift`)也永远拿到红灯,评审每次都要论证「与本分支无关」——预存红灯会
+  训练人忽略 lint,真失败被噪音淹没。候选:①一次性 `sh scripts/lint.sh --fix` 清基线(纯格式,单独一个
+  提交,之后全仓模式才有信号);②review.sh 的 `--prompt` 对 diff 无 `.swift` 的分支改写第 2 步
+  (全仓 lint 结果只作参考);③与「advisory 债表模式」那条合并考虑。
 
 ## 已硬化(留档)
 
